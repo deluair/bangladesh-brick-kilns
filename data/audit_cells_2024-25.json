@@ -1,0 +1,44 @@
+{
+ "cells": {
+  "CFCBK|outside": {
+   "audited": 49,
+   "kiln": 8,
+   "precision": 0.1633
+  },
+  "CFCBK|inside": {
+   "audited": 1,
+   "kiln": 0,
+   "precision": 0.0
+  },
+  "FCBK|outside": {
+   "audited": 22,
+   "kiln": 3,
+   "precision": 0.1364
+  },
+  "FCBK|inside": {
+   "audited": 28,
+   "kiln": 24,
+   "precision": 0.8571
+  },
+  "Zigzag|outside": {
+   "audited": 26,
+   "kiln": 6,
+   "precision": 0.2308
+  },
+  "Zigzag|inside": {
+   "audited": 24,
+   "kiln": 19,
+   "precision": 0.7917
+  }
+ },
+ "min_cell": 5,
+ "detections": {
+  "CFCBK|outside": 275,
+  "CFCBK|inside": 12,
+  "FCBK|outside": 2258,
+  "FCBK|inside": 1646,
+  "Zigzag|outside": 3622,
+  "Zigzag|inside": 5493
+ },
+ "post_stratified_total": 6950.4
+}

@@ -1,0 +1,123 @@
+"""Turn raw window detections into a kiln list, validate it against SentinelKilnDB, count by upazila.
+
+Steps
+1. Drop boxes centred within EDGE_PX of a window edge (the overlapping window sees them whole).
+2. Greedy score-ordered suppression within DEDUPE_M metres. This removes duplicates from
+   overlapping windows and from overlapping Sentinel-2 tiles.
+3. Keep detections at or above the score threshold and inside the Bangladesh adm0 polygon.
+4. Validate against SentinelKilnDB kilns inside the chip footprints of each geographic split.
+"""
+import argparse, json, os
+import numpy as np, pandas as pd, geopandas as gpd
+from scipy.spatial import cKDTree
+
+from season import dedupe
+from geo_split import chip_table, assign, CLASSES, PX, BLOCK
+
+EDGE_PX = 8
+DEDUPE_M = 40.0
+MATCH_M = 60.0
+
+
+def kiln_list(raw, adm0, thr):
+    d = raw[raw.edge_px >= EDGE_PX]
+    d = dedupe(d, DEDUPE_M)
+    d = d[d.score >= thr]
+    g = gpd.GeoDataFrame(d, geometry=gpd.points_from_xy(d.lon, d.lat), crs=4326)
+    g = g[g.within(adm0)].copy()
+    g["type"] = g.cls.map(dict(enumerate(CLASSES)))
+    return g
+
+
+def label_kilns(skdb_root, adm0):
+    """Deduplicated SentinelKilnDB kilns in Bangladesh, each tagged with its geographic split."""
+    import glob
+    rows = []
+    for split in ["train", "val", "test"]:
+        for f in glob.glob(f"{skdb_root}/{split}/dota_labels/*.txt"):
+            lat_c, lon_c = map(float, os.path.basename(f)[:-4].split("_"))
+            for ln in open(f):
+                p = ln.split()
+                if len(p) < 9:
+                    continue
+                xs = np.array(p[0:8:2], float); ys = np.array(p[1:8:2], float)
+                rows.append((p[8], lon_c + (xs.mean() - 64) * PX, lat_c - (ys.mean() - 64) * PX))
+    b = pd.DataFrame(rows, columns=["type", "lon", "lat"])
+    g = gpd.GeoDataFrame(b, geometry=gpd.points_from_xy(b.lon, b.lat), crs=4326).to_crs(32646)
+    xy = np.c_[g.geometry.x, g.geometry.y]
+    pairs = cKDTree(xy).query_pairs(20, output_type="ndarray")
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    n = len(g)
+    _, lab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
+    g["k"] = lab
+    k = g.groupby("k").agg(type=("type", "first"), lon=("lon", "mean"), lat=("lat", "mean")).reset_index(drop=True)
+    k = gpd.GeoDataFrame(k, geometry=gpd.points_from_xy(k.lon, k.lat), crs=4326)
+    k = k[k.within(adm0)].copy()
+    return k
+
+
+def split_areas(skdb_root, adm0):
+    """Footprints of every SentinelKilnDB chip (labelled or empty) in Bangladesh, by geographic split."""
+    from shapely.geometry import box
+    ct = chip_table(skdb_root)
+    sp = assign(ct)
+    blocks = sp.groupby(["bx", "by"]).split.first()
+    ct["bx"] = np.floor(ct.lon / BLOCK).astype(int); ct["by"] = np.floor(ct.lat / BLOCK).astype(int)
+    ct = ct.join(blocks, on=["bx", "by"])
+    h = 64 * PX
+    ct = gpd.GeoDataFrame(ct, geometry=[box(x - h, y - h, x + h, y + h) for x, y in zip(ct.lon, ct.lat)], crs=4326)
+    ct = ct[ct.intersects(adm0)]
+    return {s: ct[ct.split == s].union_all() for s in ["train", "val", "test"]}, blocks
+
+
+def validate(kilns, labels, areas, blocks):
+    labels = labels.copy()
+    labels["bx"] = np.floor(labels.lon / BLOCK).astype(int); labels["by"] = np.floor(labels.lat / BLOCK).astype(int)
+    labels = labels.join(blocks, on=["bx", "by"])
+    to = lambda g: np.c_[g.to_crs(32646).geometry.x, g.to_crs(32646).geometry.y]
+    out = {}
+    for s in ["test", "val", "train"]:
+        L = labels[(labels.split == s) & labels.within(areas[s])]
+        D = kilns[kilns.within(areas[s])]
+        if len(L) == 0 or len(D) == 0:
+            continue
+        dl, il = cKDTree(to(D)).query(to(L))
+        hit = dl <= MATCH_M
+        dd, _ = cKDTree(to(L)).query(to(D))
+        r = {"labelled_kilns": int(len(L)), "detections": int(len(D)),
+             "recall": round(float(hit.mean()), 3), "precision": round(float((dd <= MATCH_M).mean()), 3)}
+        for t in CLASSES:
+            m = (L["type"] == t).values
+            if m.sum():
+                r[f"recall_{t}"] = round(float(hit[m].mean()), 3)
+                r[f"type_agreement_{t}"] = round(float((D["type"].values[il[hit & m]] == t).mean()), 3) if (hit & m).sum() else None
+        out[s] = r
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--raw", required=True)
+    ap.add_argument("--season", required=True)
+    ap.add_argument("--thr", type=float, required=True)
+    ap.add_argument("--adm", required=True, help="folder with bgd_admin0.shp and bgd_admin3.shp")
+    ap.add_argument("--skdb", required=True)
+    ap.add_argument("--out", default="data")
+    a = ap.parse_args()
+    adm0 = gpd.read_file(f"{a.adm}/bgd_admin0.shp").to_crs(4326).union_all()
+    raw = pd.read_parquet(a.raw)
+    k = kiln_list(raw, adm0, a.thr)
+    # the released detection file and the upazila table are written by release_table.py
+    labels = label_kilns(a.skdb, adm0)
+    areas, blocks = split_areas(a.skdb, adm0)
+    v = validate(k, labels, areas, blocks)
+    summary = {"season": a.season, "threshold": a.thr, "kilns": int(len(k)),
+               "by_type": k["type"].value_counts().to_dict(), "raw_detections": int(len(raw)),
+               "validation_vs_sentinelkilndb": v}
+    json.dump(summary, open(f"{a.out}/summary_{a.season}.json", "w"), indent=1)
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()

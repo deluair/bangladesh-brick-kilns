@@ -1,0 +1,47 @@
+{
+ "season": "2018-19",
+ "threshold": 0.328,
+ "kilns": 16323,
+ "by_type": {
+  "Zigzag": 9052,
+  "FCBK": 6972,
+  "CFCBK": 299
+ },
+ "raw_detections": 187759,
+ "validation_vs_sentinelkilndb": {
+  "test": {
+   "labelled_kilns": 1238,
+   "detections": 1412,
+   "recall": 0.827,
+   "precision": 0.727,
+   "recall_CFCBK": 0.0,
+   "type_agreement_CFCBK": null,
+   "recall_FCBK": 0.638,
+   "type_agreement_FCBK": 0.581,
+   "recall_Zigzag": 0.872,
+   "type_agreement_Zigzag": 0.796
+  },
+  "val": {
+   "labelled_kilns": 742,
+   "detections": 804,
+   "recall": 0.836,
+   "precision": 0.771,
+   "recall_CFCBK": 1.0,
+   "type_agreement_CFCBK": 0.0,
+   "recall_FCBK": 0.833,
+   "type_agreement_FCBK": 0.486,
+   "recall_Zigzag": 0.836,
+   "type_agreement_Zigzag": 0.846
+  },
+  "train": {
+   "labelled_kilns": 4699,
+   "detections": 5157,
+   "recall": 0.868,
+   "precision": 0.791,
+   "recall_FCBK": 0.811,
+   "type_agreement_FCBK": 0.666,
+   "recall_Zigzag": 0.885,
+   "type_agreement_Zigzag": 0.78
+  }
+ }
+}

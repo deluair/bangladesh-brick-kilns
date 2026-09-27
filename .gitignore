@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+release/*.pt
+release/*.parquet
+work/
+skdb/
+raw/
+release/*.csv

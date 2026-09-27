@@ -23,24 +23,28 @@ All counts below were produced by the code in this repository and computed on 20
 
 Official figures are rare and hard to compare:
 
-- A census of registered kilns by the Department of Environment is cited by Brooks et al.
-  ([NBER Working Paper 32794](https://www.nber.org/papers/w32794)): 7,881 registered kilns in 2023, 81% of them
-  zigzag. This is second-hand: the Department's own report was not read for this release.
+- Brooks et al. ([NBER Working Paper 32794](https://www.nber.org/papers/w32794)) cite the Department of Environment's
+  2023 list of registered kilns: zigzag kilns are 81% of registered kilns (p. 3), and there are 6,352 of them (p. 10).
+  This is second-hand: the Department's own report was not read for this release.
 - No one publishes a yearly count by upazila that anyone can check.
 
 ### Why kilns matter
 
 - **Air.** Kilns fire during the dry months, when Bangladesh's air is already at its worst.
-  - Brooks et al. give the firing season as November to May ([NBER Working Paper 32794](https://www.nber.org/papers/w32794);
+  - Brooks et al. give the firing season as November to May (working-paper p. 11, [NBER Working Paper 32794](https://www.nber.org/papers/w32794);
     also in *Science*, [doi:10.1126/science.adr7394](https://www.science.org/doi/10.1126/science.adr7394)).
   - In their randomised trial across 276 zigzag kilns, better operating practice cut PM2.5 emissions by 0.45 t per
-    kiln per season, a 9.0% fall.
-- **Health.** A systematic review and meta-analysis of brick-kiln pollution
-  ([CDC Stacks 208208](https://stacks.cdc.gov/view/cdc/208208)) summarises source-apportionment studies. Across
-  locations and models, kilns contributed 20% to 41% of ambient PM2.5.
+    kiln per year (abstract). The main text gives the same 0.45 t as a 9.0% fall over the firing season (p. 5).
+- **Health.** A systematic review and meta-analysis of brick-kiln pollution (Nicolaou et al. 2024, *Environmental
+  Research* 257, 119220; [CDC Stacks 208208](https://stacks.cdc.gov/view/cdc/208208)) summarises source-apportionment
+  studies in South Asia. Depending on location and model, kilns contributed 20% to 41% of ambient PM2.5 (section 3.5,
+  p. 5).
 - **Technology.** Zigzag kilns burn less fuel per brick than FCBKs.
-  - The same review cites a Greater Dhaka study of 18 kilns: converting from FCBK to zigzag cut PM2.5 by about 40%
-    and black carbon by about 55% per kilogram of fired brick.
+  - The same review (section 3.9, pp. 15–16) cites a study of 18 kilns in Greater Dhaka (Haque et al. 2018), in
+    which FCBKs had the highest fuel-based emission factors for black carbon and PM2.5.
+  - It also cites a Kathmandu Valley study of 4 FCBKs and 3 zigzag kilns (Nepal et al. 2019). That study suggests
+    converting FCBKs to zigzag could cut emissions per kilogram of fired brick by about 40% for PM2.5 and about 55%
+    for black carbon.
   - A map of kiln types over time would therefore also show how far the cleaner design has spread. This release
     can only hint at that, because the detector is weak at telling the types apart (see below).
 

@@ -8,7 +8,13 @@ detect:    cut each composite into 128 x 128 pixel windows (stride 96), give eac
            same per-window, per-band min-max stretch to 8 bits that SentinelKilnDB used, run the
            oriented-box detector, and write every detection with its score.
 """
-import argparse, concurrent.futures as cf, json, os, time
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import re
+import time
+
 import numpy as np
 
 os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
@@ -24,10 +30,17 @@ BANDS = ["B04", "B03", "B02"]
 VALID_SCL = {2, 4, 5, 6, 7, 11}   # dark area, vegetation, bare, water, unclassified, snow
 K = 5                             # scenes per tile per season
 CHIP, STRIDE = 128, 96
+_SEASON_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 
 def season_dates(season):
-    y0 = int(season[:4])
+    m = _SEASON_RE.match(str(season))
+    if not m:
+        raise ValueError(f"season must match YYYY-YY (e.g. '2024-25'), got {season!r}")
+    y0 = int(m.group(1))
+    y1_short = int(m.group(2))
+    if (y0 + 1) % 100 != y1_short:
+        raise ValueError(f"season end year does not follow start year: {season!r}")
     return f"{y0}-11-01/{y0 + 1}-03-31"
 
 
@@ -37,8 +50,10 @@ def bd_polygon(adm0_path):
 
 
 def select_scenes(season, bd):
-    import pystac_client, planetary_computer
+    import planetary_computer
+    import pystac_client
     from shapely.geometry import shape
+
     cat = pystac_client.Client.open(STAC, modifier=planetary_computer.sign_inplace)
     items = list(cat.search(collections=["sentinel-2-l2a"], bbox=BD_BBOX,
                             datetime=season_dates(season)).items())
@@ -58,15 +73,16 @@ def select_scenes(season, bd):
 def _read(href, out_shape=None):
     import rasterio
     from rasterio.enums import Resampling
+
     with rasterio.open(href) as src:
         if out_shape is None:
             return src.read(1), src.profile
         return src.read(1, out_shape=out_shape, resampling=Resampling.nearest), None
 
 
-def _masks(items, H, W):
+def _masks(items, height, width):
     with cf.ThreadPoolExecutor(8) as ex:
-        scls = list(ex.map(lambda it: _read(it.assets["SCL"].href, (H, W))[0], items))
+        scls = list(ex.map(lambda it: _read(it.assets["SCL"].href, (height, width))[0], items))
     valid = np.stack([np.isin(s, list(VALID_SCL)) for s in scls])
     anydata = np.stack([s > 0 for s in scls])
     return valid, anydata
@@ -83,29 +99,30 @@ def _meta(tile, items, valid, t0):
 
 
 def composite_tile(tile, items, out_dir):
-    """Writes <tile>.tif and returns its metadata. An existing composite is kept; only its metadata is rebuilt."""
+    """Write <tile>.tif and return its metadata. Existing composites are kept; only metadata is rebuilt."""
     import rasterio
+
     out = f"{out_dir}/{tile}.tif"
     t0 = time.time()
     if os.path.exists(out):
         with rasterio.open(out) as src:
-            H, W = src.height, src.width
-        valid, _ = _masks(items, H, W)
+            height, width = src.height, src.width
+        valid, _ = _masks(items, height, width)
         return out, _meta(tile, items, valid, t0)
     ref, prof = _read(items[0].assets["B04"].href)
-    H, W = ref.shape
+    height, width = ref.shape
     del ref
-    valid, anydata = _masks(items, H, W)
+    valid, anydata = _masks(items, height, width)
     # pixels with no clear observation fall back to every observation that has data
-    use = valid | (~valid.any(0))[None] & anydata
+    use = valid | ((~valid.any(0))[None] & anydata)
     del anydata
     cnt = use.sum(0)
     n = len(items)
-    comp = np.zeros((3, H, W), np.uint16)
+    comp = np.zeros((3, height, width), np.uint16)
     for bi, b in enumerate(BANDS):
         with cf.ThreadPoolExecutor(8) as ex:
-            arrs = list(ex.map(lambda it: _read(it.assets[b].href)[0], items))
-        stack = np.empty((n, H, W), np.uint16)
+            arrs = list(ex.map(lambda it, band=b: _read(it.assets[band].href)[0], items))
+        stack = np.empty((n, height, width), np.uint16)
         for k, (it, a) in enumerate(zip(items, arrs)):
             a = a.astype(np.int32)
             if float(it.properties.get("s2:processing_baseline", "0")) >= 4.0:
@@ -130,24 +147,28 @@ def composite_tile(tile, items, out_dir):
 def stretch(chip):
     """SentinelKilnDB normalisation: per chip, per band (x - min) / (max - min + 1e-5) * 255."""
     c = chip.astype(np.float64)
-    mn = c.min(axis=(1, 2), keepdims=True); mx = c.max(axis=(1, 2), keepdims=True)
+    mn = c.min(axis=(1, 2), keepdims=True)
+    mx = c.max(axis=(1, 2), keepdims=True)
     return ((c - mn) / (mx - mn + 1e-5) * 255).astype(np.uint8)
 
 
-def detect_tile(model, path, bd_buf_utm, conf=0.05, batch=512):
-    """Returns rows (lon, lat, x_utm, y_utm, epsg, cls, score, w_m, h_m, angle)."""
+def detect_tile(model, path, bd_buf_utm, conf=0.05, batch=512, half=True):
+    """Return rows (lon, lat, x_utm, y_utm, epsg, cls, score, w_m, h_m, angle, edge_px) and window count."""
     import rasterio
+    from pyproj import Transformer
     from shapely.geometry import Point
     from shapely.prepared import prep
-    from pyproj import Transformer
+
     with rasterio.open(path) as src:
-        img = src.read(); tr = src.transform; epsg = src.crs.to_epsg()
+        img = src.read()
+        tr = src.transform
+        epsg = src.crs.to_epsg()
     to_ll = Transformer.from_crs(epsg, 4326, always_xy=True)
     area = prep(bd_buf_utm[epsg])
-    H, W = img.shape[1:]
+    height, width = img.shape[1:]
     wins = []
-    for r0 in range(0, H - CHIP + 1, STRIDE):
-        for c0 in range(0, W - CHIP + 1, STRIDE):
+    for r0 in range(0, height - CHIP + 1, STRIDE):
+        for c0 in range(0, width - CHIP + 1, STRIDE):
             x, y = tr * (c0 + CHIP / 2, r0 + CHIP / 2)
             if not area.contains(Point(x, y)):
                 continue
@@ -161,24 +182,31 @@ def detect_tile(model, path, bd_buf_utm, conf=0.05, batch=512):
         # ultralytics reads numpy arrays as BGR, like cv2.imread of the training PNGs
         ims = [np.ascontiguousarray(stretch(img[:, r0:r0 + CHIP, c0:c0 + CHIP]).transpose(1, 2, 0)[:, :, ::-1])
                for r0, c0 in part]
-        res = model.predict(ims, imgsz=512, conf=conf, verbose=False, half=True)
+        res = model.predict(ims, imgsz=512, conf=conf, verbose=False, half=half)
         for (r0, c0), rr in zip(part, res):
             if rr.obb is None or len(rr.obb) == 0:
                 continue
-            xywhr = rr.obb.xywhr.cpu().numpy(); cl = rr.obb.cls.cpu().numpy(); sc = rr.obb.conf.cpu().numpy()
+            xywhr = rr.obb.xywhr.cpu().numpy()
+            cl = rr.obb.cls.cpu().numpy()
+            sc = rr.obb.conf.cpu().numpy()
             for (cx, cy, w, h, a), c, s in zip(xywhr, cl, sc):
-                # drop boxes centred in the outer 16 px margin; the overlapping window sees them whole
+                # record distance to nearest window edge; postprocess.py drops boxes with edge_px < EDGE_PX (8 px)
                 edge = min(cx, cy, CHIP - cx, CHIP - cy)
                 x, y = tr * (c0 + cx, r0 + cy)
                 lon, lat = to_ll.transform(x, y)
-                rows.append((lon, lat, x, y, epsg, int(c), float(s), float(w * 10), float(h * 10), float(a), float(edge)))
+                rows.append(
+                    (lon, lat, x, y, epsg, int(c), float(s), float(w * 10), float(h * 10), float(a), float(edge))
+                )
     return rows, len(wins)
 
 
 def dedupe(df, radius_m=40.0):
     """Greedy suppression by score within radius_m, in a single metric CRS (UTM 46N)."""
+    if df.empty:
+        return df.reset_index(drop=True)
     from pyproj import Transformer
     from scipy.spatial import cKDTree
+
     t = Transformer.from_crs(4326, 32646, always_xy=True)
     x, y = t.transform(df.lon.values, df.lat.values)
     order = np.argsort(-df.score.values)
@@ -194,7 +222,7 @@ def dedupe(df, radius_m=40.0):
     return df.iloc[order[keep]].reset_index(drop=True)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("step", choices=["composite", "detect"])
     ap.add_argument("--season", required=True)            # e.g. 2024-25
@@ -204,9 +232,10 @@ def main():
     ap.add_argument("--weights", default="/content/runs/kiln/weights/best.pt")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--out", default=None, help="detections parquet (default work/raw_dets_<season>.parquet)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     bd = bd_polygon(a.adm0)
-    cdir = f"{a.work}/comp_{a.season}"; os.makedirs(cdir, exist_ok=True)
+    cdir = f"{a.work}/comp_{a.season}"
+    os.makedirs(cdir, exist_ok=True)
     if a.step == "composite":
         picks = select_scenes(a.season, bd)
         tiles = sorted(picks) if a.tiles == "all" else a.tiles.split(",")
@@ -214,31 +243,38 @@ def main():
         done = set()
         mpath = f"{cdir}/scenes.jsonl"
         if os.path.exists(mpath):
-            done = {json.loads(l)["tile"] for l in open(mpath)}
+            with open(mpath) as fh:
+                done = {json.loads(line)["tile"] for line in fh if line.strip()}
         with cf.ThreadPoolExecutor(a.workers) as ex:
             futs = {ex.submit(composite_tile, t, picks[t], cdir): t for t in tiles if t not in done}
             for f in cf.as_completed(futs):
-                path, meta = f.result()
+                _path, meta = f.result()
                 with open(mpath, "a") as fh:
                     fh.write(json.dumps(meta) + "\n")
                 print(json.dumps(meta), flush=True)
     else:
-        import pandas as pd, geopandas as gpd
+        import geopandas as gpd
+        import pandas as pd
         from ultralytics import YOLO
+
         model = YOLO(a.weights)
         bdg = gpd.GeoSeries([bd], crs=4326)
         buf = {e: bdg.to_crs(e).buffer(2000).iloc[0] for e in (32645, 32646)}
         tiles = sorted(p[:-4] for p in os.listdir(cdir) if p.endswith(".tif"))
         if a.tiles != "all":
             tiles = [t for t in tiles if t in a.tiles.split(",")]
-        allrows = []; nwin = 0
+        allrows = []
+        nwin = 0
         for t in tiles:
             t0 = time.time()
             rows, nw = detect_tile(model, f"{cdir}/{t}.tif", buf)
             nwin += nw
-            allrows += [(t,) + r for r in rows]
+            allrows += [(t, *r) for r in rows]
             print(t, "windows", nw, "raw dets", len(rows), round(time.time() - t0, 1), "s", flush=True)
-        df = pd.DataFrame(allrows, columns=["tile", "lon", "lat", "x", "y", "epsg", "cls", "score", "w_m", "h_m", "angle", "edge_px"])
+        df = pd.DataFrame(
+            allrows,
+            columns=["tile", "lon", "lat", "x", "y", "epsg", "cls", "score", "w_m", "h_m", "angle", "edge_px"],
+        )
         df.to_parquet(a.out or f"{a.work}/raw_dets_{a.season}.parquet")
         print("windows", nwin, "raw detections", len(df))
 

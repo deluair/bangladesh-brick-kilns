@@ -17,13 +17,18 @@ back to the precision of its type. The weights sum to the post-stratified nation
 usage: python release_table.py --raw raw_dets.parquet --season 2024-25 --thr 0.328 --audit audit.csv
        --adm /content/raw --skdb /content/skdb --out /content/out/data
 """
-import argparse, json
-import numpy as np, pandas as pd, geopandas as gpd
+import argparse
+import json
+import os
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
 from scipy.spatial import cKDTree
 
-from season import dedupe
-from postprocess import EDGE_PX, DEDUPE_M, MATCH_M, label_kilns, split_areas, validate
 from geo_split import CLASSES
+from postprocess import DEDUPE_M, EDGE_PX, MATCH_M, label_kilns, split_areas, validate
+from season import dedupe
 
 MIN_CELL = 5
 
@@ -33,7 +38,64 @@ def xy(g):
     return np.c_[g.geometry.x, g.geometry.y]
 
 
-def main():
+def apply_audit_weights(k, au, min_cell=MIN_CELL):
+    """Attach audit labels and post-stratified precision weights to detections DataFrame `k`."""
+    k = k.copy()
+    au = au.copy()
+    dd, ii = cKDTree(np.c_[k.lon, k.lat]).query(np.c_[au.lon, au.lat])
+    if not (dd < 1e-7).all():
+        raise ValueError("audit items must be detections from this file")
+    k.loc[ii, "audit_item"] = au.item.values
+    k.loc[ii, "audit_label"] = au.label.values
+    au["in_skdb_footprint"] = k.in_skdb_footprint.values[ii]
+    au["ok"] = au.label == "kiln"
+    by_type = au.groupby("type").ok.mean()
+    cell_stats = {}
+    for (t, f), gg in au.groupby(["type", "in_skdb_footprint"]):
+        cell_stats[f"{t}|{'inside' if f else 'outside'}"] = {
+            "audited": len(gg),
+            "kiln": int(gg.ok.sum()),
+            "precision": round(float(gg.ok.mean()), 4),
+        }
+
+    def weight_for(row):
+        c = cell_stats.get(f"{row.type}|{'inside' if row.in_skdb_footprint else 'outside'}")
+        return c["precision"] if c and c["audited"] >= min_cell else float(by_type.get(row.type, np.nan))
+
+    k["audit_weight"] = [weight_for(r) for r in k.itertuples()]
+    counts = k.groupby(["type", "in_skdb_footprint"]).size()
+    cells = {
+        "cells": cell_stats,
+        "min_cell": min_cell,
+        "detections": {f"{t}|{'inside' if f else 'outside'}": int(v) for (t, f), v in counts.items()},
+        "post_stratified_total": round(float(k.audit_weight.sum()), 1),
+    }
+    return k, cells
+
+
+def aggregate_upazilas(k, adm3, season):
+    """Spatially join detections to adm3 upazila polygons and compute raw & adjusted counts."""
+    j = gpd.sjoin(
+        k[["type", "audit_weight", "geometry"]],
+        adm3[["adm3_pcode", "geometry"]],
+        predicate="within",
+        how="left",
+    )
+    c = j.pivot_table(index="adm3_pcode", columns="type", aggfunc="size", fill_value=0)
+    for t in CLASSES:
+        if t not in c:
+            c[t] = 0
+    base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
+    u = base.join(c[CLASSES]).fillna(0)
+    u[CLASSES] = u[CLASSES].astype(int)
+    u["detections"] = u[CLASSES].sum(axis=1)
+    u["kilns_adjusted"] = j.groupby("adm3_pcode").audit_weight.sum().reindex(u.index).fillna(0).round(1)
+    u["kilns_adjusted_per_100km2"] = (u.kilns_adjusted / u.area_sqkm * 100).round(2)
+    u.insert(0, "season", season)
+    return u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", required=True)
     ap.add_argument("--season", required=True)
@@ -42,7 +104,8 @@ def main():
     ap.add_argument("--adm", required=True)
     ap.add_argument("--skdb", required=True)
     ap.add_argument("--out", required=True)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    os.makedirs(a.out, exist_ok=True)
     adm0 = gpd.read_file(f"{a.adm}/bgd_admin0.shp").to_crs(4326).union_all()
     adm3 = gpd.read_file(f"{a.adm}/bgd_admin3.shp").to_crs(4326)
     raw = pd.read_parquet(a.raw)
@@ -77,47 +140,18 @@ def main():
     cells = {}
     if a.audit:
         au = pd.read_csv(a.audit)
-        dd, ii = cKDTree(np.c_[k.lon, k.lat]).query(np.c_[au.lon, au.lat])
-        assert (dd < 1e-7).all(), "audit items must be detections from this file"
-        k.loc[ii, "audit_item"] = au.item.values
-        k.loc[ii, "audit_label"] = au.label.values
-        au["in_skdb_footprint"] = k.in_skdb_footprint.values[ii]
-        au["ok"] = au.label == "kiln"
-        by_type = au.groupby("type").ok.mean()
-        for (t, f), gg in au.groupby(["type", "in_skdb_footprint"]):
-            cells[f"{t}|{'inside' if f else 'outside'}"] = {"audited": int(len(gg)), "kiln": int(gg.ok.sum()),
-                                                           "precision": round(float(gg.ok.mean()), 4)}
-
-        def w(r):
-            c = cells.get(f"{r.type}|{'inside' if r.in_skdb_footprint else 'outside'}")
-            return c["precision"] if c and c["audited"] >= MIN_CELL else float(by_type.get(r.type, np.nan))
-        k["audit_weight"] = [w(r) for r in k.itertuples()]
-        n = k.groupby(["type", "in_skdb_footprint"]).size()
-        cells = {"cells": cells, "min_cell": MIN_CELL,
-                 "detections": {f"{t}|{'inside' if f else 'outside'}": int(v) for (t, f), v in n.items()},
-                 "post_stratified_total": round(float(k.audit_weight.sum()), 1)}
+        k, cells = apply_audit_weights(k, au)
     else:
         k["audit_weight"] = np.nan
-    json.dump(cells, open(f"{a.out}/audit_cells_{a.season}.json", "w"), indent=1)
+    with open(f"{a.out}/audit_cells_{a.season}.json", "w") as fh:
+        json.dump(cells, fh, indent=1)
     cols = ["lon", "lat", "type", "score", "season", "in_skdb_footprint", "skdb_match_id", "skdb_match_dist_m",
             "audit_item", "audit_label", "audit_weight"]
     k[cols].to_parquet(f"{a.out}/detections_{a.season}.parquet", index=False)
 
-    j = gpd.sjoin(k[["type", "audit_weight", "geometry"]], adm3[["adm3_pcode", "geometry"]], predicate="within", how="left")
-    c = j.pivot_table(index="adm3_pcode", columns="type", aggfunc="size", fill_value=0)
-    for t in CLASSES:
-        if t not in c:
-            c[t] = 0
-    base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
-    u = base.join(c[CLASSES]).fillna(0)
-    u[CLASSES] = u[CLASSES].astype(int)
-    u["detections"] = u[CLASSES].sum(axis=1)
-    u["kilns_adjusted"] = j.groupby("adm3_pcode").audit_weight.sum().reindex(u.index).fillna(0).round(1)
-    u["kilns_adjusted_per_100km2"] = (u.kilns_adjusted / u.area_sqkm * 100).round(2)
-    u.insert(0, "season", a.season)
-    u = u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
+    u = aggregate_upazilas(k, adm3, a.season)
     u.to_csv(f"{a.out}/upazila_kilns_{a.season}.csv", index=False)
-    print(json.dumps({"season": a.season, "detections": int(len(k)), "inside_footprint": int(k.in_skdb_footprint.sum()),
+    print(json.dumps({"season": a.season, "detections": len(k), "inside_footprint": int(k.in_skdb_footprint.sum()),
                       "matched_to_skdb": int(k.skdb_match_id.notna().sum()), "audit": cells,
                       "upazila_adjusted_total": round(float(u.kilns_adjusted.sum()), 1),
                       "unassigned_to_upazila": int(len(k) - u.detections.sum())}, indent=1))

@@ -1,0 +1,43 @@
+[project]
+name = "bangladesh-brick-kilns"
+version = "0.1.0"
+description = "Open, repeatable dry-season brick kiln count in Bangladesh from Sentinel-2 imagery and YOLO11s-OBB."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = [
+    "geopandas>=0.14",
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "pyarrow>=14.0",
+    "pyproj>=3.6",
+    "scipy>=1.11",
+    "shapely>=2.0",
+]
+
+[project.optional-dependencies]
+pipeline = [
+    "kaggle>=1.6",
+    "pillow>=10.0",
+    "planetary-computer>=1.0",
+    "pyogrio>=0.7",
+    "pystac-client>=0.7",
+    "rasterio>=1.3",
+    "ultralytics>=8.3",
+]
+dev = [
+    "pytest>=5.2",
+    "ruff>=0.6",
+]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "SIM", "UP", "RUF"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

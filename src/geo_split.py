@@ -6,8 +6,11 @@ chip is assigned by the 0.5-degree block that contains its centre; blocks are sh
 with a fixed seed and filled to 70/15/15 of labelled kilns. Chips whose footprint
 crosses a block edge are dropped, so no pixel is shared between splits.
 """
-import glob, os
-import numpy as np, pandas as pd
+import glob
+import os
+
+import numpy as np
+import pandas as pd
 
 BLOCK = 0.5                      # degrees
 PX = 10 / 111319.49079327357     # GEE EPSG:4326 pixel at 10 m, in degrees
@@ -19,32 +22,43 @@ CLASSES = ["CFCBK", "FCBK", "Zigzag"]  # yolo ids 0, 1, 2
 def chip_table(root):
     rows = []
     for split in ["train", "val", "test"]:
-        for p in glob.glob(f"{root}/{split}/images/*.png"):
+        for p in sorted(glob.glob(f"{root}/{split}/images/*.png")):
             stem = os.path.basename(p)[:-4]
             lat, lon = map(float, stem.split("_"))
             lab = f"{root}/{split}/yolo_obb_labels/{stem}.txt"
             n = [0, 0, 0]
             if os.path.exists(lab):
-                for ln in open(lab):
-                    if ln.strip():
-                        n[int(ln.split()[0])] += 1
+                with open(lab) as fh:
+                    for ln in fh:
+                        if ln.strip():
+                            n[int(ln.split()[0])] += 1
             rows.append((split, stem, lat, lon, *n))
     return pd.DataFrame(rows, columns=["orig_split", "stem", "lat", "lon", *CLASSES])
 
 
 def assign(df, bd_bbox=(88.0, 20.5, 92.7, 26.7)):
     df = df.copy()
+    if df.empty:
+        for col in ("n", "bx", "by", "split", "in_bd_bbox"):
+            df[col] = pd.Series(dtype=object if col == "split" else (bool if col == "in_bd_bbox" else int))
+        return df
     df["n"] = df[CLASSES].sum(axis=1)
     df["bx"] = np.floor(df.lon / BLOCK).astype(int)
     df["by"] = np.floor(df.lat / BLOCK).astype(int)
     # drop chips whose footprint crosses a block edge
-    fx = df.lon / BLOCK - df.bx; fy = df.lat / BLOCK - df.by
+    fx = df.lon / BLOCK - df.bx
+    fy = df.lat / BLOCK - df.by
     edge = HALF / BLOCK
     df = df[(fx > edge) & (fx < 1 - edge) & (fy > edge) & (fy < 1 - edge)].copy()
+    if df.empty:
+        df["split"] = pd.Series(dtype=object)
+        df["in_bd_bbox"] = pd.Series(dtype=bool)
+        return df
     blocks = df.groupby(["bx", "by"]).n.sum().reset_index()
     rng = np.random.default_rng(SEED)
     blocks = blocks.iloc[rng.permutation(len(blocks))].reset_index(drop=True)
-    cum = blocks.n.cumsum() / blocks.n.sum()
+    total_kilns = blocks.n.sum()
+    cum = blocks.n.cumsum() / total_kilns if total_kilns > 0 else np.arange(1, len(blocks) + 1) / len(blocks)
     blocks["split"] = np.where(cum <= 0.70, "train", np.where(cum <= 0.85, "val", "test"))
     df = df.merge(blocks[["bx", "by", "split"]], on=["bx", "by"])
     df["in_bd_bbox"] = df.lon.between(bd_bbox[0], bd_bbox[2]) & df.lat.between(bd_bbox[1], bd_bbox[3])

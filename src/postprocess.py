@@ -107,7 +107,9 @@ def split_areas(skdb_root, adm0):
 
 
 def validate(kilns, labels, areas, blocks):
-    labels = labels.copy()
+    if kilns.crs is not None and kilns.crs.to_epsg() != 4326:
+        kilns = kilns.to_crs(4326)
+    labels = labels.to_crs(4326).copy() if (labels.crs is not None and labels.crs.to_epsg() != 4326) else labels.copy()
     labels["bx"] = np.floor(labels.lon / BLOCK).astype(int)
     labels["by"] = np.floor(labels.lat / BLOCK).astype(int)
     labels = labels.join(blocks, on=["bx", "by"])

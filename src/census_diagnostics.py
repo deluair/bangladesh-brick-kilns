@@ -39,6 +39,18 @@ def _validate_labels(series):
         raise ValueError(f"unexpected audit labels: {sorted(found - VALID_LABELS)}")
 
 
+def _bool_mask(series, name):
+    """Return a strict numpy bool array from a boolean-like Series, rejecting nulls or non-booleans."""
+    if series.isna().any():
+        raise ValueError(f"detections table contains missing '{name}' values")
+    if pd.api.types.is_bool_dtype(series):
+        return series.to_numpy(dtype=bool)
+    vals = series.tolist()
+    if not all(isinstance(v, (bool, np.bool_)) for v in vals):
+        raise ValueError(f"'{name}' column must contain boolean values only")
+    return np.asarray(vals, dtype=bool)
+
+
 def stratified_fpc_inference(audit_df, detections_df):
     """Exact Cochran (1977) FPC stratified variance and Satterthwaite Student-t 95% CI."""
     if not audit_df.empty:
@@ -136,8 +148,8 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
     if total_dets > 0:
         if detections_df["type"].isna().any():
             raise ValueError("detections table contains missing 'type' values")
-        if detections_df["in_skdb_footprint"].isna().any():
-            raise ValueError("detections table contains missing 'in_skdb_footprint' values")
+        fp_all = _bool_mask(detections_df["in_skdb_footprint"], "in_skdb_footprint")
+        detections_df = detections_df.assign(in_skdb_footprint=fp_all)
     audited = detections_df[detections_df["audit_item"].notna()].copy()
     if total_dets == 0 or audited.empty:
         return {
@@ -358,6 +370,8 @@ def gini_coefficient(values):
 
 def spatial_concentration(upazila_df, season=None):
     """Upazila spatial concentration, Greater Dhaka brick-belt location quotient, and division summary."""
+    if season is None and "season" in upazila_df.columns and upazila_df["season"].nunique(dropna=True) > 1:
+        raise ValueError("upazila_df contains multiple seasons; specify season=")
     df = upazila_df[upazila_df["season"] == season].copy() if season is not None else upazila_df.copy()
     if df.empty:
         return {
@@ -383,9 +397,16 @@ def spatial_concentration(upazila_df, season=None):
             },
             "divisions": {},
         }
+    if df["adm3_pcode"].isna().any() or df["adm3_pcode"].duplicated().any():
+        raise ValueError("upazila_df contains missing or duplicate adm3_pcode entries within a season")
     vals = df["kilns_adjusted"].to_numpy(dtype=np.float64)
+    if not np.isfinite(vals).all() or (vals < 0).any():
+        raise ValueError("kilns_adjusted must be finite and non-negative")
+    areas = df["area_sqkm"].to_numpy(dtype=np.float64)
+    if not np.isfinite(areas).all() or (areas < 0).any():
+        raise ValueError("area_sqkm must be finite and non-negative")
     total_kilns = float(vals.sum())
-    total_area = float(df["area_sqkm"].sum())
+    total_area = float(areas.sum())
     if total_kilns > 0:
         shares = vals / total_kilns
         hhi = float(np.sum(shares**2))
@@ -456,18 +477,12 @@ def score_calibration(detections_df):
     if not detections_df.empty:
         if detections_df["type"].isna().any():
             raise ValueError("detections table contains missing 'type' values")
-        if detections_df["in_skdb_footprint"].isna().any():
-            raise ValueError("detections table contains missing 'in_skdb_footprint' values")
-    med_in = (
-        detections_df.loc[detections_df["in_skdb_footprint"], "score"].median()
-        if not detections_df.empty
-        else np.nan
-    )
-    med_out = (
-        detections_df.loc[~detections_df["in_skdb_footprint"], "score"].median()
-        if not detections_df.empty
-        else np.nan
-    )
+        fp_mask = _bool_mask(detections_df["in_skdb_footprint"], "in_skdb_footprint")
+        med_in = detections_df.loc[fp_mask, "score"].median()
+        med_out = detections_df.loc[~fp_mask, "score"].median()
+    else:
+        med_in = np.nan
+        med_out = np.nan
     au = detections_df[detections_df["audit_item"].notna()].copy()
     if au.empty:
         return {
@@ -520,7 +535,7 @@ def score_calibration(detections_df):
 
 def audit_scene_overpasses(scenes_jsonl_path):
     """Detect duplicate Sentinel-2 satellite overpasses (e.g. PB 02.12 + PB 05.00 of the same pass) in scenes.jsonl."""
-    rows = [json.loads(ln) for ln in Path(scenes_jsonl_path).read_text().splitlines() if ln.strip()]
+    rows = [json.loads(ln) for ln in Path(scenes_jsonl_path).read_text(encoding="utf-8").splitlines() if ln.strip()]
     dup_tiles = {}
     for row in rows:
         # Sentinel-2 L2A ID: S2X_MSIL2A_YYYYMMDDTHHMMSS_RXXX_TXXXXX_YYYYMMDDTHHMMSS

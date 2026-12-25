@@ -30,7 +30,7 @@ BANDS = ["B04", "B03", "B02"]
 VALID_SCL = {2, 4, 5, 6, 7, 11}   # dark area, vegetation, bare, water, unclassified, snow
 K = 5                             # scenes per tile per season
 CHIP, STRIDE = 128, 96
-_SEASON_RE = re.compile(r"^(\d{4})-(\d{2})$")
+_SEASON_RE = re.compile(r"^(\d{4})-(\d{2})\Z")
 
 
 def season_dates(season):
@@ -78,7 +78,8 @@ def _overpass_key(item):
     """
     tile = item.properties.get("s2:mgrs_tile") or ""
     raw_dt = item.properties.get("datetime")
-    dt = re.sub(r"[-:]", "", str(raw_dt)[:19]) if raw_dt else ""
+    dt_str = str(raw_dt).strip() if raw_dt is not None else ""
+    dt = re.sub(r"[-:]", "", dt_str[:19]) if dt_str else ""
     if not dt:
         parts = str(item.id).split("_")
         dt = parts[2] if len(parts) >= 3 else str(item.id)
@@ -176,12 +177,19 @@ def median_composite_band(arrays, baselines, use_mask):
         raw_arr = np.asarray(arr)
         if raw_arr.shape != (height, width):
             raise ValueError(f"scene array {k} shape {raw_arr.shape} does not match {(height, width)}")
-        if np.issubdtype(raw_arr.dtype, np.floating) and not np.isfinite(raw_arr[mask[k]]).all():
-            raise ValueError(f"scene array {k} contains non-finite values in valid pixels")
-        a = np.where(mask[k], raw_arr, 0).astype(np.int32)
-        if _parse_baseline(pb) >= 4.0:
-            a = a - 1000  # PB 04.00+ adds a +1000 DN offset
-        stack[k] = np.where(mask[k], np.clip(a, 1, 65534), 65535)
+        if np.issubdtype(raw_arr.dtype, np.floating):
+            if not np.isfinite(raw_arr[mask[k]]).all():
+                raise ValueError(f"scene array {k} contains non-finite values in valid pixels")
+            a = np.where(mask[k], raw_arr, 0.0).astype(np.float64)
+            if _parse_baseline(pb) >= 4.0:
+                a = a - 1000.0  # PB 04.00+ adds a +1000 DN offset
+            clamped = np.clip(a, 1.0, 65534.0).astype(np.uint16)
+        else:
+            a = np.where(mask[k], raw_arr, 0).astype(np.int64)
+            if _parse_baseline(pb) >= 4.0:
+                a = a - 1000  # PB 04.00+ adds a +1000 DN offset
+            clamped = np.clip(a, 1, 65534).astype(np.uint16)
+        stack[k] = np.where(mask[k], clamped, 65535)
     stack.sort(axis=0)
     lo = np.take_along_axis(stack, np.clip((cnt - 1) // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
     hi = np.take_along_axis(stack, np.clip(cnt // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
@@ -235,7 +243,10 @@ def stretch(chip):
         raise ValueError("chip contains NaN or infinite values")
     mn = c.min(axis=(1, 2), keepdims=True)
     mx = c.max(axis=(1, 2), keepdims=True)
-    return ((c - mn) / (mx - mn + 1e-5) * 255).astype(np.uint8)
+    span = mx - mn
+    if not np.isfinite(span).all():
+        raise ValueError("chip value range overflows float64")
+    return np.clip((c - mn) / (span + 1e-5) * 255.0, 0.0, 255.0).astype(np.uint8)
 
 
 def detect_tile(model, path, bd_buf_utm, conf=0.05, batch=512, half=True):

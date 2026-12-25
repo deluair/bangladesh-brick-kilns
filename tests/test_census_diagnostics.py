@@ -291,3 +291,52 @@ def test_empty_and_unaudited_schemas_and_adversarial_validation():
     bad_score.loc[0, "score"] = 1.5
     with pytest.raises(ValueError, match="finite values in"):
         cd.score_calibration(bad_score)
+
+
+def test_score_calibration_and_post_stratified_handle_object_bool_footprint():
+    # Object-dtype booleans (e.g. after JSON/CSV round-trip) must NOT trigger bitwise ~True == -2 KeyError
+    dets_bool = pd.DataFrame(
+        {
+            "type": ["Zigzag"] * 12,
+            "in_skdb_footprint": [True] * 6 + [False] * 6,
+            "score": [0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.45, 0.43, 0.41, 0.39, 0.37, 0.35],
+            "audit_item": pd.array([1, 2, 3, 4, 5, pd.NA, 6, 7, 8, 9, 10, pd.NA], dtype="Int64"),
+            "audit_label": ["kiln"] * 4 + ["not_kiln", None, "kiln"] + ["not_kiln"] * 4 + [None],
+        }
+    )
+    dets_obj = dets_bool.copy()
+    dets_obj["in_skdb_footprint"] = dets_obj["in_skdb_footprint"].astype(object)
+
+    assert cd.score_calibration(dets_obj) == cd.score_calibration(dets_bool)
+    assert cd.post_stratified_inference(dets_obj, min_cell=5) == cd.post_stratified_inference(dets_bool, min_cell=5)
+
+    # Non-boolean string values ("False") must raise ValueError rather than silently coercing to True
+    dets_str = dets_bool.copy()
+    dets_str["in_skdb_footprint"] = ["False"] * 12
+    with pytest.raises(ValueError, match="boolean values only"):
+        cd.score_calibration(dets_str)
+    with pytest.raises(ValueError, match="boolean values only"):
+        cd.post_stratified_inference(dets_str)
+
+
+def test_spatial_concentration_rejects_multi_season_and_invalid_area():
+    # Multi-season upazila table without season= must raise rather than doubling national area & upazila count
+    upazila_all = pd.read_csv(DATA / "upazila_kilns.csv")
+    with pytest.raises(ValueError, match="multiple seasons"):
+        cd.spatial_concentration(upazila_all)
+
+    u24 = upazila_all[upazila_all["season"] == "2024-25"].copy()
+    # Duplicate adm3_pcode within one season must raise
+    with pytest.raises(ValueError, match="duplicate adm3_pcode"):
+        cd.spatial_concentration(pd.concat([u24, u24.iloc[[0]]], ignore_index=True), season="2024-25")
+
+    # Negative or NaN area_sqkm or kilns_adjusted must raise cleanly
+    bad_area = u24.copy()
+    bad_area.iloc[0, bad_area.columns.get_loc("area_sqkm")] = -5.0
+    with pytest.raises(ValueError, match="area_sqkm"):
+        cd.spatial_concentration(bad_area, season="2024-25")
+
+    bad_kilns = u24.copy()
+    bad_kilns.iloc[0, bad_kilns.columns.get_loc("kilns_adjusted")] = np.nan
+    with pytest.raises(ValueError, match="kilns_adjusted"):
+        cd.spatial_concentration(bad_kilns, season="2024-25")

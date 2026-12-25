@@ -21,7 +21,8 @@ This release (`v0.1.0`) covers two dry seasons (1 November to 31 March):
   change is claimed.**
 
 All census tables are deterministic outputs of `src/` (`v0.1.0`, SHA-256 locked in [release/ASSETS.md](release/ASSETS.md));
-policy and air-quality benchmarks were freshly verified against primary official portals on **2026-12-25** and all code,
+policy, climate-risk, and air-quality benchmarks are grounded in the sealed 15-part primary atlas
+(`deluair/bd-open-data@115a61c`, freshly verified against official portals on **2026-12-25**), and all code,
 statistical invariants, and integrity checks are verified locally via [scripts/verify.sh](scripts/verify.sh).
 
 ---
@@ -59,12 +60,16 @@ flowchart TD
 
 Official registries are infrequent and difficult to verify independently:
 
-- **Historical registry baseline (2023 DoE list, via Brooks et al.):** Brooks et al.
+- **Historical registry baseline (2023 DoE list, via Brooks et al.) & regulatory readiness (`B-READY 2025`, checked `2026-12-25`):** Brooks et al.
   ([NBER Working Paper 32794](https://www.nber.org/papers/w32794); *Science*,
   [doi:10.1126/science.adr7394](https://www.science.org/doi/10.1126/science.adr7394)) cite the Department of
   Environment's 2023 list of registered kilns: zigzag kilns represent 81% of registered kilns (p. 3), totalling 6,352
   zigzag kilns (p. 10). This remains a second-hand 2023 baseline because DoE's full kiln registry PDF is not publicly
-  linked on `doe.gov.bd` as of `2026-12-25`.
+  linked on `doe.gov.bd` as of `2026-12-25`. In the World Bank's **B-READY 2025** assessment (`101` economies, Dec 2025
+  release; [B-READY 2025 ZIP](https://www.worldbank.org/content/dam/sites/b-ready/documents/excel/B-READY_ALL_DATA_2025.zip)),
+  Bangladesh scores **53.01** on Regulatory Framework (`#90/101`), **45.14** on Public Services (`#68/101`), and
+  **57.77** on Operational Efficiency (`#59/101`) — trailing Viet Nam (**67.03 / 53.93 / 70.44**) across every pillar —
+  underscoring why open, satellite-repeatable monitoring is essential alongside administrative registries.
 - No public, repeatable yearly upazila census exists that third parties can inspect end to end.
 
 ### Why Kilns Matter (Live Primary-Source Policy Context, Checked `2026-12-25`)
@@ -87,35 +92,65 @@ Official registries are infrequent and difficult to verify independently:
     placing the Dec 25 firing-season Dhaka reading at **2.78×** the monsoon mean.
   - *Abatement leverage*: In Brooks et al.'s randomised trial across 276 zigzag kilns, improved firing practice cut PM2.5
     emissions by **0.45 t/kiln/yr** (abstract), a **9.0%** reduction over the firing season (p. 5).
-- **Health burden & household financial exposure (WHO GHO `2026-12-15` release, checked `2026-12-25`).** A systematic
+- **Health burden, peri-urban demand & household financial exposure (WHO GHO `2026-12-15`, WDI `2026-12-16` & UN WPP 2024, checked `2026-12-25`).** A systematic
   review of South Asian source-apportionment studies (Nicolaou et al. 2024, *Environmental Research* 257, 119220;
   [CDC Stacks 208208](https://stacks.cdc.gov/view/cdc/208208), sec. 3.5, p. 5) finds brick kilns contribute **20%–41%**
   of ambient PM2.5. Because Bangladesh's out-of-pocket health expenditure reached **80.49%** of current health
   expenditure in 2024 (WHO GHO `GHED_OOPSCHE_SHA2011`,
   [WHO GHO API](https://ghoapi.azureedge.net/api/GHED_OOPSCHE_SHA2011?$filter=SpatialDim%20eq%20%27BGD%27%20or%20SpatialDim%20eq%20%27IND%27%20or%20SpatialDim%20eq%20%27PAK%27%20or%20SpatialDim%20eq%20%27LKA%27%20or%20SpatialDim%20eq%20%27VNM%27),
   vs. India **50.14%** and Viet Nam **34.01%**), pollution-induced respiratory and cardiovascular morbidity falls
-  overwhelmingly on household cash budgets across a population of **175.69M** (2025, World Bank WDI `SP.POP.TOTL`,
-  `2026-12-16` release,
-  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/SP.POP.TOTL?date=2015:2026&format=json&per_page=1000)).
-- **Alluvial cropland competition & low-carbon baseline (BBS `2026-12-21` & WDI `2026-12-16`, checked `2026-12-25`).**
+  overwhelmingly on household cash budgets across a population of **175.69M** (`2025`, WDI `SP.POP.TOTL`,
+  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/SP.POP.TOTL?date=2015:2026&format=json&per_page=1000);
+  `2026` UN WPP Medium projection **177.82M**). Rapid urbanisation (**33.24%** urban share in 2025, `+0.56 pp` YoY,
+  [WDI `SP.URB.TOTL.IN.ZS`](https://api.worldbank.org/v2/country/BGD/indicator/SP.URB.TOTL.IN.ZS?format=json&mrv=5)) and
+  a **65.83%** working-age (`15–64`) population (median age **26.30 yrs**, total dependency **51.90%**,
+  [UN WPP 2024 CSV](https://population.un.org/wpp/assets/Excel%20Files/1_Indicator%20(Standard)/CSV_FILES/WPP2024_Demographic_Indicators_Medium.csv.gz))
+  sustain residential and infrastructure brick demand around Greater Dhaka even as infant mortality remains stalled at
+  **24.4** per 1,000 live births (`2022–2024`,
+  [WDI `SP.DYN.IMRT.IN`](https://api.worldbank.org/v2/country/BGD/indicator/SP.DYN.IMRT.IN?format=json&mrv=5); under-5
+  mortality **30.50**,
+  [WHO GHO `MDG_0000000007`](https://ghoapi.azureedge.net/api/MDG_0000000007?$filter=SpatialDim%20eq%20%27BGD%27%20and%20TimeDim%20eq%202024);
+  life expectancy **74.93 yrs**,
+  [WDI `SP.DYN.LE00.IN`](https://api.worldbank.org/v2/country/BGD/indicator/SP.DYN.LE00.IN?format=json&mrv=5)).
+- **Alluvial cropland competition & low-carbon baseline (BBS `2026-12-21`, WDI `2026-12-16` & WB Pink Sheet `Nov 2026`, checked `2026-12-25`).**
   Bangladesh's final FY 2025-26 clean rice harvest reached **41.106 MMT** (`41,105,900 MT`, `+1.17%` YoY) across
   **11.520M ha** (`115,197 km²` gross cropped across Aus `945,170 ha`, Aman `5,735,186 ha`, and Boro `4,839,381 ha`;
   [BBS Agriculture Wing](https://bbs.gov.bd/pages/static-pages/6922e0f6933eb65569e29564),
   [Signed Boro PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-bbs/2026/11/a30d5ec2-282f-4c01-a939-d34976665b16.pdf)),
   with agriculture contributing **11.42%** of GDP in 2025 (`NV.AGR.TOTL.ZS`,
   [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/NV.AGR.TOTL.ZS?date=2015:2026&format=json&per_page=1000)).
-  Although national per-capita CO2 remains low at **0.7155 t CO2e/capita** (`2024`, `EN.GHG.CO2.PC.CE.AR5`; total GHG
-  excl. LULUCF **1.2723 t CO2e/capita**, `EN.GHG.ALL.PC.CE.AR5`;
+  With global Thai 5% broken rice surging **+39.13% YoY** to **$512.00/mt** in November 2026 (while urea eased
+  **-51.64%** from its April peak to **$414.40/mt**,
+  [World Bank Pink Sheet Dec 2026 PDF](https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Pink-Sheet-December-2026.pdf)),
+  protecting fertile alluvial floodplain topsoil from clay brickfield excavation directly guards domestic rice supply
+  and import-parity costs. Although national per-capita CO2 remains low at **0.7155 t CO2e/capita** (`2024`,
+  `EN.GHG.CO2.PC.CE.AR5`; total GHG excl. LULUCF **1.2723 t CO2e/capita**, `EN.GHG.ALL.PC.CE.AR5`;
   [CO2 WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.CO2.PC.CE.AR5?date=2010:2026&format=json&per_page=1000),
   [Total GHG WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.ALL.PC.CE.AR5?date=2010:2026&format=json&per_page=1000)),
-  clay brickfields directly compete for fertile floodplain topsoil and emit concentrated black carbon and PM2.5.
-- **Climate-mitigation fiscal context (MoF FY26–27 Climate Budget Report, checked `2026-12-25`).** Bangladesh's
+  clay brickfields emit concentrated black carbon and PM2.5 directly into densely populated peri-urban corridors.
+- **Climate-mitigation fiscal context, climate-risk ranks & global finance gap (MoF FY26–27, ND-GAIN 2026, WRI 2026, CRI 2027, WB Carbon Pricing 2026 & GCF, checked `2026-12-25`).** Bangladesh's
   FY 2026-27 climate-relevant allocation across 25 ministries rose **+25.57% YoY** to **BDT 51,746.16 cr** (`11.03%` of
   the 25-ministry budget / `0.76%` of GDP), led by a **+69.66% YoY** surge in the Mitigation & Low-Carbon Development
   pillar (**BDT 9,924.92 cr**, `19.18%` of climate spending), against NDC 3.0 (`2026–2035`) financing needs of
   **USD 116.18B** on a `2022` base emissions inventory of **252.04 MtCO2eq**
   ([MoF Climate Budget Report FY26–27 PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-mof/2026/5/ac6146fa-82a5-4c46-9036-52503d62b9d7.pdf),
-  Tables 1, 2, 28).
+  Tables 1, 2, 28):
+  - *Acute vulnerability & readiness deficit*: **ND-GAIN 2026** (data year `2024`) scores Bangladesh **37.04** (rank
+    **#159**; vulnerability **0.5435** [`#30` most vulnerable] vs. readiness **0.2843** [`#156`], gap **-0.2593**,
+    [ND-GAIN 2026 ZIP](https://gain.nd.edu/assets/647440/ndgain_countryindex_2026.zip)); **WorldRiskIndex 2026** ranks
+    Bangladesh **#14/193** (**25.70**, [WRI 2026 XLSX](https://weltrisikobericht.de/download/5125/)); and
+    **Germanwatch CRI 2027** ranks Bangladesh **#16** long-term (`1996–2025`; **#34** for `2025`,
+    [CRI 2027 PDF](https://www.germanwatch.org/sites/default/files/2026-11/CRI-2027-Full%20Report-English%20%286MB%29.pdf)).
+  - *Global carbon-pricing & climate-finance constraint*: Global direct carbon pricing reached **>$107B** in 2025
+    revenues (`$80B` ETS + `$27B` carbon tax), covering **29%** of global GHG across **87** policies at
+    **~$21/tCO2e**
+    ([World Bank State and Trends of Carbon Pricing 2026](https://openknowledge.worldbank.org/bitstreams/b7a972c0-ef36-4fd7-99b2-c391595d83f8/download));
+    UNFCCC's **NCQG** sets a **≥$300B/yr** core / **≥$1.3T/yr** all-sources 2035 target, yet COP31 Antalya closed
+    `2026-11-22` without a final pact amid an assessed **$840B/yr** trajectory shortfall
+    ([UN News COP31](https://news.un.org/en/story/2026/11/1168802)); and the **Green Climate Fund** approved portfolio
+    stands at **$22.0B** committed (**$85.5B** incl. co-financing across **379** projects as of `2026-12-15`,
+    [GCF Dashboard](https://www.greenclimate.fund/portfolio/dashboard)). Constrained concessional finance elevates the
+    value of low-cost, satellite-monitored brick-kiln abatement (improved firing and non-fired blocks).
 - **Dry-season optical window (BMD `2026-12-25`).** On `2026-12-25`, **51/51** Bangladesh Meteorological Department
   synoptic stations recorded `00 mm` 24-hour rain ([BMD 120h Forecast PDF](https://server6.bmd.gov.bd/file/2026/12/25/pdf/214365.pdf)),
   following `5.28 hrs/day` average sunshine during 15–21 Dec ([BMD Agromet PDF](https://server6.bmd.gov.bd/file/2026/12/22/pdf/214213.pdf)) —

@@ -264,3 +264,33 @@ def test_dedupe_out_of_range_wgs84_and_radius_zero_invariance():
     out = season.dedupe(df, radius_m=0.0)
     assert len(out) == 3
     assert list(out["score"]) == [0.9, 0.7, 0.4]
+
+
+def test_season_dates_newline_and_median_composite_large_float_no_warning(recwarn):
+    # Trailing newline must NOT pass season regex ($ vs \Z)
+    with pytest.raises(ValueError, match="YYYY-YY"):
+        season.season_dates("2024-25\n")
+
+    # Whitespace-only datetime must fall back to acquisition timestamp in item.id
+    blank_dt = SimpleNamespace(
+        id="S2A_MSIL2A_20250101T040000_R033_T45QXE_20250101T090000",
+        properties={"s2:mgrs_tile": "45QXE", "datetime": "   "},
+    )
+    assert season._overpass_key(blank_dt) == ("45QXE", "20250101T040000")
+
+    # Large positive/negative float64 inputs must clamp cleanly to [1, 65534] with zero RuntimeWarning
+    arr = np.array([[1e12, -1e12], [2500.0, np.nan]], dtype=np.float64)
+    mask = np.array([[[True, True], [True, False]]])
+    med = season.median_composite_band([arr], ["05.00"], mask)
+    assert med.dtype == np.uint16
+    assert med[0, 0] == 65534
+    assert med[0, 1] == 1
+    assert med[1, 0] == 1500
+    assert med[1, 1] == 0
+    runtime_warnings = [w for w in recwarn.list if issubclass(w.category, RuntimeWarning)]
+    assert runtime_warnings == []
+
+    # Extreme float64 span overflow in stretch() must raise ValueError cleanly
+    huge = np.array([[[-1e308, 1e308], [0.0, 1.0]]], dtype=np.float64)
+    with pytest.raises(ValueError, match="overflows"):
+        season.stretch(huge)

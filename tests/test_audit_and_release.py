@@ -303,6 +303,62 @@ def test_apply_audit_weights_type_mismatch_and_evaluate_adversarial():
         evaluate.at(nan_px_box, 0.2)
 
 
+def test_apply_audit_weights_duplicate_index_missing_footprint_and_dup_items():
+    # Duplicate index labels on detections must align strictly positionally (never crash or overwrite duplicates)
+    dets_dup_idx = pd.DataFrame(
+        [
+            {"lon": 90.0, "lat": 23.5, "type": "Zigzag", "in_skdb_footprint": True},
+            {"lon": 90.1, "lat": 23.5, "type": "Zigzag", "in_skdb_footprint": False},
+        ],
+        index=[0, 0],
+    )
+    au = pd.DataFrame([{"item": 1, "lon": 90.0, "lat": 23.5, "type": "Zigzag", "label": "kiln"}])
+    weighted, _ = release_table.apply_audit_weights(dets_dup_idx, au, min_cell=1)
+    assert weighted.iloc[0]["audit_item"] == 1
+    assert weighted.iloc[0]["audit_label"] == "kiln"
+    assert pd.isna(weighted.iloc[1]["audit_item"])
+    assert weighted.iloc[1]["audit_label"] is None
+
+    # Missing in_skdb_footprint must raise ValueError rather than silently classifying NaN as 'inside'
+    dets_nan_fp = pd.DataFrame(
+        [
+            {"lon": 90.0, "lat": 23.5, "type": "Zigzag", "in_skdb_footprint": True},
+            {"lon": 90.1, "lat": 23.5, "type": "Zigzag", "in_skdb_footprint": np.nan},
+        ]
+    )
+    with pytest.raises(ValueError, match="in_skdb_footprint"):
+        release_table.apply_audit_weights(dets_nan_fp, au, min_cell=1)
+
+    # Duplicate audit item IDs across distinct coordinates must raise ValueError
+    au_dup_id = pd.DataFrame(
+        [
+            {"item": 1, "lon": 90.0, "lat": 23.5, "type": "Zigzag", "label": "kiln"},
+            {"item": 1, "lon": 90.1, "lat": 23.5, "type": "Zigzag", "label": "not_kiln"},
+        ]
+    )
+    with pytest.raises(ValueError, match="duplicate 'item'"):
+        release_table.apply_audit_weights(dets_dup_idx.reset_index(drop=True), au_dup_id, min_cell=1)
+
+    # aggregate_upazilas must reject missing adm3_pcode or unknown detection types
+    adm3_missing = gpd.GeoDataFrame(
+        [{"adm1_name": "Dhaka", "adm2_name": "Dhaka", "adm3_name": "A", "adm3_pcode": None, "area_sqkm": 100.0}],
+        geometry=[box(90.0, 23.0, 90.5, 23.5)],
+        crs=4326,
+    )
+    k_ok = gpd.GeoDataFrame(
+        [{"type": "Zigzag", "audit_weight": 0.5}],
+        geometry=gpd.points_from_xy([90.2], [23.2]),
+        crs=4326,
+    )
+    with pytest.raises(ValueError, match="missing or duplicate adm3_pcode"):
+        release_table.aggregate_upazilas(k_ok, adm3_missing, "2024-25")
+
+    adm3_ok = adm3_missing.assign(adm3_pcode="BD01")
+    k_bad_type = k_ok.assign(type="UnknownKiln")
+    with pytest.raises(ValueError, match="unexpected or missing detection types"):
+        release_table.aggregate_upazilas(k_bad_type, adm3_ok, "2024-25")
+
+
 @pytest.mark.parametrize(
     "module_name",
     [

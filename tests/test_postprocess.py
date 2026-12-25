@@ -200,3 +200,36 @@ def test_kiln_list_and_crosscheck_adversarial_edge_cases(tmp_path):
     assert len(g) == 1
     assert in_fp == 1
     assert post_strat is not None
+
+
+def test_validate_reprojects_utm_inputs_and_crosscheck_rejects_nan_coords(tmp_path):
+    skdb = tmp_path / "skdb"
+    _build_synthetic_skdb(skdb)
+    adm0_poly = box(89.0, 23.0, 91.0, 25.0)
+    adm0_shp = tmp_path / "bgd_admin0.shp"
+    gpd.GeoDataFrame({"id": [1]}, geometry=[adm0_poly], crs=4326).to_file(adm0_shp)
+
+    labels_wgs = postprocess.label_kilns(str(skdb), adm0_poly)
+    areas, blocks = postprocess.split_areas(str(skdb), adm0_poly)
+    dets_wgs = gpd.GeoDataFrame(
+        [
+            {"lon": 90.25000, "lat": 23.75000, "type": "Zigzag", "score": 0.8},
+            {"lon": 89.75000, "lat": 24.25000, "type": "FCBK", "score": 0.6},
+        ],
+        geometry=gpd.points_from_xy([90.25000, 89.75000], [23.75000, 24.25000]),
+        crs=4326,
+    )
+    # Passing UTM 46N GeoDataFrames to validate() must reproduce WGS84 metrics exactly
+    metrics_wgs = postprocess.validate(dets_wgs, labels_wgs, areas, blocks)
+    metrics_utm = postprocess.validate(dets_wgs.to_crs(32646), labels_wgs.to_crs(32646), areas, blocks)
+    assert metrics_utm == metrics_wgs
+    assert len(metrics_utm) >= 1
+
+    # Non-finite or out-of-range coordinates in audit_crosscheck must raise ValueError
+    nan_audit = pd.DataFrame([{"item": 1, "type": "Zigzag", "lon": float("nan"), "lat": 23.75, "label": "kiln"}])
+    with pytest.raises(ValueError, match="finite WGS84"):
+        audit_crosscheck.crosscheck(nan_audit, str(adm0_shp), str(skdb))
+
+    oob_audit = pd.DataFrame([{"item": 1, "type": "Zigzag", "lon": 190.0, "lat": 23.75, "label": "kiln"}])
+    with pytest.raises(ValueError, match="WGS84 bounds"):
+        audit_crosscheck.crosscheck(oob_audit, str(adm0_shp), str(skdb))

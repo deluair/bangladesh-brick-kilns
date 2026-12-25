@@ -41,12 +41,27 @@ def xy(g):
     return np.c_[g.geometry.x, g.geometry.y]
 
 
+def _validate_footprint_bool(series):
+    if series.isna().any():
+        raise ValueError("detections table contains missing 'in_skdb_footprint' values")
+    if pd.api.types.is_bool_dtype(series):
+        return series.to_numpy(dtype=bool)
+    vals = series.tolist()
+    if not all(isinstance(v, (bool, np.bool_)) for v in vals):
+        raise ValueError("'in_skdb_footprint' column must contain boolean values only")
+    return np.asarray(vals, dtype=bool)
+
+
 def apply_audit_weights(k, au, min_cell=MIN_CELL):
     """Attach audit labels and post-stratified precision weights to detections DataFrame `k`."""
     if min_cell < 1:
         raise ValueError(f"min_cell must be >= 1, got {min_cell}")
     k = k.copy()
     au = au.copy()
+    if not k.empty:
+        if k["type"].isna().any():
+            raise ValueError("detections table contains missing 'type' values")
+        k["in_skdb_footprint"] = _validate_footprint_bool(k["in_skdb_footprint"])
     if "audit_item" not in k.columns:
         k["audit_item"] = pd.array([pd.NA] * len(k), dtype="Int64")
     if "audit_label" not in k.columns:
@@ -62,6 +77,8 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
         }
     if k.empty:
         raise ValueError("audit items must be detections from this file (detections table is empty)")
+    if au["type"].isna().any():
+        raise ValueError("audit table contains missing 'type' values")
     labels = set(au["label"].dropna().unique())
     if au["label"].isna().any() or not labels.issubset(VALID_LABELS):
         invalid = sorted(labels - VALID_LABELS)
@@ -75,11 +92,14 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
         raise ValueError("audit items must be detections from this file")
     if len(np.unique(ii)) != len(ii):
         raise ValueError("duplicate audit items matched the same detection")
+    if au["item"].isna().any() or au["item"].duplicated().any():
+        raise ValueError("audit table contains missing or duplicate 'item' values")
     if not (au["type"].values == k["type"].values[ii]).all():
         raise ValueError("audit item types do not match matched detections")
-    matched_idx = k.index[ii]
-    k.loc[matched_idx, "audit_item"] = au.item.values
-    k.loc[matched_idx, "audit_label"] = au.label.values
+    item_col = k.columns.get_loc("audit_item")
+    label_col = k.columns.get_loc("audit_label")
+    k.iloc[ii, item_col] = au["item"].to_numpy()
+    k.iloc[ii, label_col] = au["label"].to_numpy()
     au["in_skdb_footprint"] = k.in_skdb_footprint.values[ii]
     au["ok"] = au.label == "kiln"
     by_type = au.groupby("type").ok.mean()
@@ -108,8 +128,8 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
 
 def aggregate_upazilas(k, adm3, season):
     """Spatially join detections to adm3 upazila polygons and compute raw & adjusted counts."""
-    if adm3["adm3_pcode"].duplicated().any():
-        raise ValueError("adm3 contains duplicate adm3_pcode entries")
+    if adm3["adm3_pcode"].isna().any() or adm3["adm3_pcode"].duplicated().any():
+        raise ValueError("adm3 contains missing or duplicate adm3_pcode entries")
     base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
     if k.empty:
         u = base.copy()
@@ -121,6 +141,9 @@ def aggregate_upazilas(k, adm3, season):
         u["kilns_adjusted_per_100km2"] = (u["kilns_adjusted"] / safe_area * 100).round(2)
         u.insert(0, "season", season)
         return u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
+    if k["type"].isna().any() or not set(k["type"].unique()).issubset(CLASSES):
+        bad = sorted(set(k["type"].dropna().unique()) - set(CLASSES))
+        raise ValueError(f"unexpected or missing detection types: {bad}")
     if k.crs is not None and adm3.crs is not None and k.crs != adm3.crs:
         k = k.to_crs(adm3.crs)
     j = gpd.sjoin(

@@ -29,6 +29,12 @@ def crosscheck(audit_df, adm0_path, skdb_root, detections_path=None):
         if audit_df["label"].isna().any() or not labels_found.issubset(VALID_LABELS):
             invalid = sorted(labels_found - VALID_LABELS)
             raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
+        lon = audit_df["lon"].to_numpy(dtype=np.float64)
+        lat = audit_df["lat"].to_numpy(dtype=np.float64)
+        if not (np.isfinite(lon).all() and np.isfinite(lat).all()):
+            raise ValueError("audit coordinates must be finite WGS84 lon/lat values")
+        if not ((lon >= -180.0).all() and (lon <= 180.0).all() and (lat >= -90.0).all() and (lat <= 90.0).all()):
+            raise ValueError("audit coordinates must lie within valid WGS84 bounds")
     adm0 = gpd.read_file(adm0_path).to_crs(4326).union_all()
     labels = label_kilns(skdb_root, adm0)
     areas, _ = split_areas(skdb_root, adm0)

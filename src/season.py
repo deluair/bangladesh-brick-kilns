@@ -64,8 +64,9 @@ def _overpass_key(item):
     items for the same pass; deduplicating on this key prevents double-weighting one date in
     the K-scene dry-season median composite.
     """
-    tile = item.properties.get("s2:mgrs_tile", "")
-    dt = str(item.properties.get("datetime", ""))[:19]
+    tile = item.properties.get("s2:mgrs_tile") or ""
+    raw_dt = item.properties.get("datetime")
+    dt = str(raw_dt)[:19] if raw_dt else ""
     if not dt:
         parts = str(item.id).split("_")
         dt = parts[2] if len(parts) >= 3 else str(item.id)

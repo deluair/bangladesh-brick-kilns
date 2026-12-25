@@ -91,7 +91,49 @@ def test_post_stratified_fallback_linear_combination_no_double_counting():
     assert res["per_type"]["CFCBK"]["mode"] == "fallback_linear_combination"
     expected_total = 100 * (2 / 10) + 10 * (2 / 11)
     assert res["total_exact"] == pytest.approx(expected_total, abs=0.02)
-    assert res["se_conditional_fpc"] > 0
+    # Exact analytic variance: c1 = 100/10 + 10/11, c0 = 10/11; n0=1 has no (N0-1)/N0 attenuation
+    p1 = 2 / 10
+    p_bar = 2 / 11
+    c1 = 100 / 10 + 10 / 11
+    c0 = 10 / 11
+    var_k1 = (10**2) * ((100 - 10) / 100) * p1 * (1 - p1) / 9
+    var_k0 = p_bar * (1 - p_bar)
+    expected_se = np.sqrt((c1**2) * var_k1 + (c0**2) * var_k0)
+    assert res["se_conditional_fpc"] == pytest.approx(expected_se, abs=0.02)
+    assert res["se_unconditional_cochran"] == pytest.approx(expected_se, abs=0.02)
+
+
+def test_post_stratified_cochran_5a42_uses_expected_cell_sizes_on_unbalanced_draw():
+    # Unbalanced realized draw: N1=600, N2=400 (W1=0.6, W2=0.4), n=50 -> E[n1]=30, E[n2]=20.
+    # Realized sample over-samples cell 1 (n1=35, n2=15) where cell 1 has variance and cell 2 has 0 variance.
+    # Exact Cochran eq. 5A.42 uses expected E[n1]=30 (so v_uncond > v_cond here), proving no double-counting on v_cond.
+    n1_pop, n2_pop = 600, 400
+    n_tot = n1_pop + n2_pop
+    dets = pd.DataFrame(
+        {
+            "type": ["Zigzag"] * n_tot,
+            "in_skdb_footprint": [True] * n1_pop + [False] * n2_pop,
+            "audit_item": pd.array([pd.NA] * n_tot, dtype="Int64"),
+            "audit_label": [None] * n_tot,
+        }
+    )
+    dets.loc[:34, "audit_item"] = np.arange(1, 36)
+    dets.loc[:17, "audit_label"] = "kiln"
+    dets.loc[18:34, "audit_label"] = "not_kiln"
+    dets.loc[n1_pop : n1_pop + 14, "audit_item"] = np.arange(36, 51)
+    dets.loc[n1_pop : n1_pop + 14, "audit_label"] = "not_kiln"
+
+    res = cd.post_stratified_inference(dets, min_cell=5)
+    p1 = 18 / 35
+    s2_1 = (35 / 34) * p1 * (1 - p1)
+    expected_v_cond = (n1_pop**2) * ((n1_pop - 35) / n1_pop) * (s2_1 / 35)
+    expected_v_prop = (n_tot**2) * (((n_tot - 50) / n_tot) / 50) * ((n1_pop / n_tot) * s2_1)
+    expected_v_pen = ((n_tot**2) / (50**2)) * ((n_tot - 50) / (n_tot - 1)) * ((1 - n1_pop / n_tot) * s2_1)
+    assert res["variance_conditional_fpc"] == pytest.approx(expected_v_cond, abs=0.05)
+    assert res["variance_proportional_fpc"] == pytest.approx(expected_v_prop, abs=0.05)
+    assert res["variance_random_cell_penalty"] == pytest.approx(expected_v_pen, abs=0.05)
+    assert res["variance_unconditional_cochran"] == pytest.approx(expected_v_prop + expected_v_pen, abs=0.05)
+    assert res["variance_unconditional_cochran"] > res["variance_conditional_fpc"]
 
 
 def test_two_season_difference_test_symmetry_and_zero_delta():
@@ -133,20 +175,29 @@ def test_run_diagnostics_reproduces_verified_release_invariants():
     assert s24["type_stratified"]["total_rounded"] == 6712
     assert s24["type_stratified"]["se_fpc"] == pytest.approx(705.71, abs=0.05)
     assert s24["post_stratified"]["total_exact"] == pytest.approx(6950.06, abs=0.05)
-    assert s24["post_stratified"]["se_unconditional_cochran"] == pytest.approx(595.97, abs=0.05)
-    assert s24["post_stratification_gain"]["variance_reduction_pct"] == pytest.approx(28.68, abs=0.1)
+    assert s24["post_stratified"]["se_conditional_fpc"] == pytest.approx(590.33, abs=0.05)
+    assert s24["post_stratified"]["se_unconditional_cochran"] == pytest.approx(580.60, abs=0.05)
+    assert s24["post_stratification_gain"]["variance_reduction_conditional_pct"] == pytest.approx(30.03, abs=0.1)
+    assert s24["post_stratification_gain"]["variance_reduction_pct"] == pytest.approx(32.31, abs=0.1)
     assert s24["spatial"]["gini"] == pytest.approx(0.4961, abs=1e-4)
     assert s24["spatial"]["greater_dhaka_7_district_belt"]["location_quotient"] == pytest.approx(1.99, abs=0.01)
     assert s24["scenes"]["tiles_with_duplicate_overpasses"] == 0
 
-    # Score calibration in 2024-25 must rise strictly monotonically across quartiles
+    # Score calibration in 2024-25 must rise strictly monotonically across quartiles (both raw and HT-weighted)
+    assert s24["calibration"]["brier_score"] == pytest.approx(0.2008, abs=1e-4)
+    assert s24["calibration"]["brier_score_ht"] == pytest.approx(0.1823, abs=1e-4)
     q_precs = [q["precision"] for q in s24["calibration"]["quartiles"]]
+    q_ht = [q["precision_ht"] for q in s24["calibration"]["quartiles"]]
     assert len(q_precs) == 4
     assert q_precs == sorted(q_precs)
+    assert q_ht == sorted(q_ht)
     assert q_precs[0] < 0.2 and q_precs[-1] > 0.8
+    assert q_ht[0] < 0.2 and q_ht[-1] > 0.85
 
     s18 = rep["seasons"]["2018-19"]
     assert s18["type_stratified"]["total_rounded"] == 5416
+    assert s18["post_stratified"]["se_conditional_fpc"] == pytest.approx(582.92, abs=0.05)
+    assert s18["post_stratified"]["se_unconditional_cochran"] == pytest.approx(590.69, abs=0.05)
     assert s18["scenes"]["tiles_with_duplicate_overpasses"] == 3
     assert set(s18["scenes"]["details"]) == {"45RYK", "46QCJ", "46QDJ"}
 

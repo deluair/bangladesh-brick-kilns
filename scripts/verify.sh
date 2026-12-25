@@ -111,8 +111,8 @@ fi
 echo "PASS: local-CI guard"
 
 echo "==> [7/7] Privacy, absolute path, and secret leak scan"
-LEAK_PATTERN='(/Users/|/home/|@gmail\.com|@yahoo\.com|@outlook\.com|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})'
-if grep -rnE --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=.venv --exclude="verify.sh" "$LEAK_PATTERN" .; then
+LEAK_PATTERN='(/Users/|/home/|@gmail\.com|@yahoo\.com|@outlook\.com|tailscale|ovh\.us|40\.160\.|agentbox|dulalm5|macmini|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})'
+if grep -rnEi --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=.pytest_cache --exclude-dir=.venv --exclude="verify.sh" "$LEAK_PATTERN" .; then
   echo "FAIL: privacy/path/secret leak detected above" >&2
   exit 1
 fi

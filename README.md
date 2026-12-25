@@ -6,18 +6,19 @@ YOLO11s-OBB oriented-box detector trained on SentinelKilnDB.
 **Headline (2024-25 dry season): ~6,700 brick kilns are visible in Bangladesh** (type-stratified audit-adjusted estimate:
 **6,712** [`6,711.6` exact]; finite-population-corrected stratified SE **705.7**; 95% Kish-adjusted Wilson range
 **5,362–8,050** from 3-dp bounds / **5,364–8,055** unrounded, Student-*t* range **5,303–8,121**). Footprint
-post-stratification (`type × SentinelKilnDB footprint`, `MIN_CELL = 5`) yields **6,950.4** (`6,950.1` exact; Cochran
-unconditional SE **596.0**, `-28.7%` variance reduction, 95% normal CI **5,782–8,118**). Both align with
-SentinelKilnDB's **6,701** deduplicated labelled kilns in Bangladesh. The detector itself produces **13,306** merged
-detections at the validation-selected threshold (`0.328`); a blind visual audit of 150 detections found **0.504**
-weighted precision.
+post-stratification (`type × SentinelKilnDB footprint`, `MIN_CELL = 5`) yields **6,950.4** (`6,950.1` exact; conditional
+FPC SE **590.3**, `-30.0%` variance reduction, 95% normal CI **5,793–8,107**; Cochran eq. 5A.42 unconditional SE
+**580.6**, `-32.3%` variance reduction, 95% normal CI **5,812–8,088**). Both align with SentinelKilnDB's **6,701**
+deduplicated labelled kilns in Bangladesh. The detector itself produces **13,306** merged detections at the
+validation-selected threshold (`0.328`); a blind visual audit of 150 detections found **0.504** weighted precision.
 
 This release (`v0.1.0`) covers two dry seasons (1 November to 31 March):
 
 - **2024-25**: in-period with SentinelKilnDB imagery, validated against held-out geographic blocks, and audited.
 - **2018-19**: counted and audited (`16,323` raw detections; `5,416` audit-adjusted, FPC SE `768.4`, 95% Kish-Wilson
-  range `4,048–6,986`), but audited precision drops to `0.332` and a formal two-season test fails to reject zero change
-  (`Δ = +1,296`, `SE = 1,043`, Welch-*t* `p = 0.216`). **No inter-season change is claimed.**
+  range `4,048–6,986` from 3-dp bounds / `4,045–6,987` unrounded), but audited precision drops to `0.332` and a formal
+  two-season test fails to reject zero change (`Δ = +1,296`, `SE = 1,043`, Welch-*t* `p = 0.216`). **No inter-season
+  change is claimed.**
 
 All census tables are deterministic outputs of `src/` (`v0.1.0`, SHA-256 locked in [release/ASSETS.md](release/ASSETS.md));
 policy and air-quality benchmarks were freshly verified against primary official portals on **2026-12-25** and all code,
@@ -104,8 +105,9 @@ Official registries are infrequent and difficult to verify independently:
   with agriculture contributing **11.42%** of GDP in 2025 (`NV.AGR.TOTL.ZS`,
   [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/NV.AGR.TOTL.ZS?date=2015:2026&format=json&per_page=1000)).
   Although national per-capita CO2 remains low at **0.7155 t CO2e/capita** (`2024`, `EN.GHG.CO2.PC.CE.AR5`; total GHG
-  excl. LULUCF **1.2723 t CO2e/capita**,
-  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.CO2.PC.CE.AR5?date=2015:2026&format=json&per_page=1000)),
+  excl. LULUCF **1.2723 t CO2e/capita**, `EN.GHG.ALL.PC.CE.AR5`;
+  [CO2 WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.CO2.PC.CE.AR5?date=2010:2026&format=json&per_page=1000),
+  [Total GHG WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.ALL.PC.CE.AR5?date=2010:2026&format=json&per_page=1000)),
   clay brickfields directly compete for fertile floodplain topsoil and emit concentrated black carbon and PM2.5.
 - **Dry-season optical window (BMD `2026-12-25`).** On `2026-12-25`, **51/51** Bangladesh Meteorological Department
   synoptic stations recorded `00 mm` 24-hour rain ([BMD 120h Forecast PDF](https://server6.bmd.gov.bd/file/2026/12/25/pdf/214365.pdf)),
@@ -320,22 +322,27 @@ National 95% CI uses Wilson's interval at the Kish effective sample size (`n_eff
 |---|---:|---:|---|---|
 | Raw cleaned detections | 13,306 | — | — | Merged boxes `>= 0.328` inside Bangladesh |
 | **Type-stratified (headline)** | **6,712** (`6,711.6`) | **705.7** | **5,362–8,050** (Kish-Wilson 3dp) / `5,303–8,121` (Satterthwaite *t*, `df = 66.2`) | Design-unbiased type-stratified precision (`src/audit_summary.py`) |
-| **Post-stratified** (`MIN_CELL = 5`) | **6,950.4** (`6,950.1` exact) | **596.0** (Cochran uncond.) | **5,782–8,118** (normal) | Per-cell `(type × SKDB footprint)` weights (`-28.7%` variance vs. type-stratified) |
+| **Post-stratified** (`MIN_CELL = 5`) | **6,950.4** (`6,950.1` exact) | **590.3** (cond. FPC) / **580.6** (Cochran 5A.42) | **5,793–8,107** (cond.) / **5,812–8,088** (Cochran) | Per-cell `(type × SKDB footprint)` weights (`-30.0%` cond. / `-32.3%` Cochran variance vs. type-stratified) |
 | SentinelKilnDB benchmark | 6,701 (`6,150` matched) | — | — | Deduplicated v4 labels inside `adm0` |
 
 ### Statistical Inference, Spatial Concentration & Calibration Diagnostics (`src/census_diagnostics.py`)
 
-Running `python3 src/census_diagnostics.py --data-dir data` deterministically evaluates Cochran (1977) design-based
-variance estimators, spatial inequality across all 507 upazilas, and score-to-precision calibration:
+Running `python3 src/census_diagnostics.py --data-dir data` deterministically evaluates Holt–Smith / Särndal §7.6
+conditional FPC and Cochran (1977, eq. 5A.42) post-stratified variance estimators, spatial inequality across all 507
+upazilas, and Horvitz–Thompson design-weighted score calibration:
 
-- **Post-stratification efficiency gain (2024-25):** Conditioning on `in_skdb_footprint` cuts unconditional variance by
-  **28.68%** (SE drops from **705.7** to **596.0**, including Cochran's `O(1/n_t²)` random-cell-size penalty of `6,692.5`
-  and exact analytic linear-combination covariance for `CFCBK|inside`'s `MIN_CELL = 5` fallback).
-- **Score calibration (2024-25):** Audited precision rises strictly monotonically across detector score quartiles
-  (Brier score `0.2008`; inside-footprint median score `0.635` vs. outside `0.427`): Q1 `(0.329–0.402]` **15.8%**
-  (`6/38`), Q2 `(0.402–0.487]` **18.9%** (`7/37`), Q3 `(0.487–0.628]` **44.7%** (`17/38`), Q4 `(0.628–0.832]`
-  **81.1%** (`30/37`). Downstream users filtering `detections_2024-25.parquet` at `score >= 0.63` obtain >80% precision
-  even without using the SentinelKilnDB footprint mask.
+- **Post-stratification efficiency gain (2024-25):** Conditioning on `in_skdb_footprint` cuts variance by **30.03%**
+  conditionally given the realized cell counts (Holt–Smith / Särndal §7.6 FPC SE **590.3**, down from **705.7**) and by
+  **32.31%** under Cochran's (1977, eq. 5A.42) unconditional approximation (SE **580.6**, combining the
+  proportional-allocation variance `330,400.2` at expected cell sizes with the `O(1/n_t²)` random-cell-size penalty
+  `6,693.3`, plus exact analytic linear-combination covariance for `CFCBK|inside`'s `MIN_CELL = 5` fallback).
+- **Score calibration (2024-25):** Audited precision rises strictly monotonically across detector score quartiles in
+  both raw sample counts (Brier `0.2008`) and Horvitz–Thompson (`N_h / n_h`) design-weighted national estimates (Brier
+  **`0.1823`**; inside-footprint median score `0.635` vs. outside `0.427`): Q1 `(0.329–0.402]` **15.8%** raw / **17.0%**
+  HT (`6/38`), Q2 `(0.402–0.487]` **18.9%** raw / **19.1%** HT (`7/37`), Q3 `(0.487–0.628]` **44.7%** raw / **65.2%** HT
+  (`17/38`), Q4 `(0.628–0.832]` **81.1%** raw / **85.9%** HT (`30/37`). Downstream users filtering
+  `detections_2024-25.parquet` at `score >= 0.63` (`4,216` detections) obtain ~86% design-weighted precision even without
+  using the SentinelKilnDB footprint mask.
 - **Spatial concentration (2024-25, 507 upazilas, `145,962.1 km²`, national density `4.76 kilns / 100 km²`):**
   Upazila Gini = **0.4961**, Herfindahl-Hirschman Index `HHI = 0.00404` (`247.4` effective equal-sized upazilas),
   top-10 upazilas hold **10.04%** of national kilns, top-50 hold **32.87%**, and **4** upazilas record zero detections.
@@ -390,17 +397,19 @@ here, comparisons against 2024-25-era SentinelKilnDB labels conflate real tempor
 | **All (weighted)** | **16,323** | **37** | **40** | **73** | **0.332** | **0.248–0.428** (`n_eff = 101.5`) |
 
 Overlap breakdown: inside matched `28 / 6 / 6` (40), inside unmatched `3 / 5 / 0` (8), outside `6 / 29 / 67` (102).
-National estimators: `16,323` raw detections; **`5,416`** audit-adjusted (`4,048–6,986`); `5,251.3` post-stratified
-(`5,251.9` when summing the 507 1-decimal-rounded upazila rows in `data/upazila_kilns.csv`).
+National estimators: `16,323` raw detections; **`5,416`** audit-adjusted (`4,048–6,986` from 3-dp bounds / `4,045–6,987`
+unrounded); `5,251.3` post-stratified from 4-dp weights (`5,251.6` exact; `5,251.9` when summing the 507
+1-decimal-rounded upazila rows in `data/upazila_kilns.csv`).
 
 **Why no change is claimed between 2018-19 and 2024-25:**
 
 - **Formal hypothesis test fails to reject zero change:** Using the design-unbiased type-stratified FPC estimator,
   `2024-25 minus 2018-19` yields `Δ = +1,295.7` kilns (`SE = 1,043.3`, `z = 1.242`, Welch-Satterthwaite `df = 154.2`,
-  two-sided `p = 0.216`, 95% CI `[-749, +3,341]`). Post-stratified 2018-19 totals (`5,251.6`, SE `589.5`) cannot be
-  differenced against 2024-25 because `in_skdb_footprint` is defined from 2024-25-era SentinelKilnDB chips.
-- Audited precision drops from `0.504` (2024-25) to `0.332` (2018-19), and Q4 score precision stalls at `0.421`
-  (Brier score `0.2219` vs. `0.2008`).
+  two-sided `p = 0.216`, 95% normal CI `[-749, +3,341]`). Post-stratified 2018-19 totals (`5,251.6` exact, conditional
+  FPC SE `582.9` / Cochran eq. 5A.42 SE `590.7`) cannot be differenced against 2024-25 because `in_skdb_footprint` is
+  defined from 2024-25-era SentinelKilnDB chips.
+- Audited precision drops from `0.504` (2024-25) to `0.332` (2018-19), and Q4 score precision falls to `42.1%` raw /
+  `57.0%` HT (raw Brier `0.2219` / HT `0.2183` vs. `0.2008` / `0.1823` in 2024-25).
 - Zero of `30` audited 2018-19 outside-footprint FCBK detections were real kilns, so the higher 2018-19 raw FCBK count
   (`6,972` vs `3,904`) reflects false alarms rather than FCBK-to-zigzag conversion.
 - Three 2018-19 tiles (`45RYK`, `46QCJ`, `46QDJ`) contained duplicate satellite overpasses (`PB 02.12` + `PB 05.00`)

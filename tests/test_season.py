@@ -133,6 +133,13 @@ def test_dedupe_overpasses_prefers_higher_processing_baseline():
     by_dt = {it.properties["datetime"]: it for it in deduped}
     assert by_dt["2019-03-15T04:15:49Z"].properties["s2:processing_baseline"] == "05.00"
 
+    # Explicit datetime=None must fall back to the acquisition timestamp in item.id, not collapse onto "None"
+    null_dt_items = [
+        fake_item("S2B_MSIL2A_20190315T041549_R090_T46QCJ_20201007T070112", "46QCJ", None, "02.12", 0.01),
+        fake_item("S2B_MSIL2A_20190104T042149_R090_T46QCJ_20201007T224537", "46QCJ", None, "02.12", 0.02),
+    ]
+    assert len(season.dedupe_overpasses(null_dt_items)) == 2
+
 
 def test_median_composite_band_harmonises_pb04_offset_and_masks():
     # Scene 0 (PB 02.12): 1000, 500

@@ -6,8 +6,10 @@ SHA-256-locked v0.1.0 outputs.
 References
 ----------
 - Cochran, W. G. (1977). Sampling Techniques (3rd ed.), Theorem 5.3 (FPC stratified variance), eq. 5.15
-  (Satterthwaite effective degrees of freedom), and eq. 5A.42 (post-stratification variance).
-- Särndal, C.-E., Swensson, B., & Wretman, J. (1992). Model Assisted Survey Sampling, §7.6.
+  (Satterthwaite effective degrees of freedom), and eq. 5A.42 (post-stratification unconditional variance).
+- Holt, D., & Smith, T. M. F. (1979). Post stratification. JRSS Series A, 142(1), 33-46.
+- Särndal, C.-E., Swensson, B., & Wretman, J. (1992). Model Assisted Survey Sampling, §7.6 (conditional FPC
+  post-stratification variance, eq. 7.6.5).
 
 usage: python src/census_diagnostics.py [--data-dir data] [--seasons 2024-25 2018-19]
 """
@@ -115,11 +117,13 @@ def stratified_fpc_inference(audit_df, detections_df):
 def post_stratified_inference(detections_df, min_cell=MIN_CELL):
     """Exact post-stratified (type x in_skdb_footprint) variance with MIN_CELL fallback covariance.
 
-    Computes:
-    1. Conditional FPC variance (holding realized post-stratum sample sizes n_{t,f} fixed),
-       with exact linear-combination covariance when one cell falls back to its parent type.
-    2. Cochran's (1977, eq. 5A.42) O(1/n_t^2) unconditional random-cell-size penalty for types
-       where all post-strata meet min_cell.
+    Computes both standard design-based variance estimators without double-counting the O(1/n_t^2) term:
+    1. Conditional FPC variance (Holt & Smith 1979; Särndal et al. 1992, eq. 7.6.5), evaluated at the
+       realized post-stratum sample sizes n_{t,f} (also unconditionally unbiased for Var(T_hat)), with
+       exact linear-combination covariance when one cell falls back to its parent type.
+    2. Cochran's (1977, eq. 5A.42) unconditional approximation: proportional-allocation leading term
+       at expected cell sizes E[n_{t,f}] = n_t * W_{t,f}, plus the finite-population O(1/n_t^2)
+       random-cell-size penalty.
     """
     if min_cell < 1:
         raise ValueError(f"min_cell must be >= 1, got {min_cell}")
@@ -135,6 +139,7 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
             "total_from_4dp_weights": 0.0,
             "se_conditional_fpc": 0.0,
             "se_unconditional_cochran": 0.0,
+            "ci95_conditional_normal": [0.0, 0.0],
             "ci95_unconditional_normal": [0.0, 0.0],
             "per_type": {},
         }
@@ -143,6 +148,7 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
 
     total_exact = 0.0
     var_cond = 0.0
+    var_prop = 0.0
     var_rand_penalty = 0.0
     per_type = {}
 
@@ -168,19 +174,27 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
         falls = [fp for fp in active_fps if cells_t[fp]["n"] < min_cell]
 
         if len(active_fps) == 2 and len(meets) == 2:
-            # Disjoint post-strata: exact conditional FPC + Cochran O(1/n_t^2) random-cell-size penalty
+            # Disjoint post-strata:
+            # - Conditional FPC (realized n_c): sum N_c^2 * (1 - n_c/N_c) * s_c^2 / n_c
+            # - Cochran (1977, eq. 5A.42) unconditional: proportional leading term at expected n_t*W_c
+            #   plus exact hypergeometric O(1/n_t^2) random-cell-size penalty
             t_est = 0.0
             v_c = 0.0
-            s2_weighted = 0.0
+            s2_prop = 0.0
+            s2_pen = 0.0
             for fp in active_fps:
                 N_c, n_c, p_c = cells_t[fp]["N"], cells_t[fp]["n"], cells_t[fp]["p"]
+                w_c = N_c / n_pop_t
                 t_est += N_c * p_c
                 s2_c = (n_c / (n_c - 1)) * p_c * (1.0 - p_c) if n_c > 1 else 0.0
                 fpc_c = max(0.0, (N_c - n_c) / N_c)
                 v_c += (N_c**2) * fpc_c * (s2_c / n_c)
-                s2_weighted += (1.0 - N_c / n_pop_t) * s2_c
+                s2_prop += w_c * s2_c
+                s2_pen += (1.0 - w_c) * s2_c
             fpc_t = max(0.0, (n_pop_t - n_t) / n_pop_t)
-            v_r = ((n_pop_t**2) / (n_t**2)) * fpc_t * s2_weighted
+            fpc_hg = max(0.0, (n_pop_t - n_t) / (n_pop_t - 1)) if n_pop_t > 1 else 0.0
+            v_p = (n_pop_t**2) * (fpc_t / n_t) * s2_prop
+            v_r = ((n_pop_t**2) / (n_t**2)) * fpc_hg * s2_pen
             mode = "full_post_stratified"
         elif len(active_fps) == 2 and len(meets) == 1 and len(falls) == 1:
             # One cell falls back to parent type: T_t = (N_1/n_1 + N_0/n_t)*k_1 + (N_0/n_t)*k_0
@@ -191,17 +205,23 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
             c1 = (N1 / n1) + (N0 / n_t)
             c0 = N0 / n_t
             fpc1 = max(0.0, (N1 - n1) / N1)
-            var_k1 = (n1**2) * fpc1 * p1 * (1.0 - p1) / (n1 - 1) if n1 > 1 else 0.0
+            if n1 > 1:
+                var_k1 = (n1**2) * fpc1 * p1 * (1.0 - p1) / (n1 - 1)
+            elif n1 == 1 and N1 > 1:
+                var_k1 = p_bar_t * (1.0 - p_bar_t)
+            else:
+                var_k1 = 0.0
             if n0 > 1:
                 p0 = k0 / n0
                 fpc0 = max(0.0, (N0 - n0) / N0)
                 var_k0 = (n0**2) * fpc0 * p0 * (1.0 - p0) / (n0 - 1)
-            elif n0 == 1:
-                fpc0 = max(0.0, (N0 - 1) / N0)
-                var_k0 = fpc0 * p_bar_t * (1.0 - p_bar_t)
+            elif n0 == 1 and N0 > 1:
+                # For SRS of size n0=1, hypergeometric factor (N0 - 1)/(N0 - 1) = 1 exactly
+                var_k0 = p_bar_t * (1.0 - p_bar_t)
             else:
                 var_k0 = 0.0
             v_c = (c1**2) * var_k1 + (c0**2) * var_k0
+            v_p = v_c
             v_r = 0.0
             mode = "fallback_linear_combination"
         else:
@@ -209,11 +229,13 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
             t_est = n_pop_t * p_bar_t
             fpc_t = max(0.0, (n_pop_t - n_t) / n_pop_t)
             v_c = (n_pop_t**2) * fpc_t * p_bar_t * (1.0 - p_bar_t) / (n_t - 1) if n_t > 1 else 0.0
+            v_p = v_c
             v_r = 0.0
             mode = "parent_type_only"
 
         total_exact += t_est
         var_cond += v_c
+        var_prop += v_p
         var_rand_penalty += v_r
         per_type[str(typ)] = {
             "mode": mode,
@@ -221,14 +243,16 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
             "n_t": n_t,
             "total_exact": round(t_est, 2),
             "se_conditional_fpc": round(float(np.sqrt(v_c)), 2),
-            "se_unconditional_cochran": round(float(np.sqrt(v_c + v_r)), 2),
+            "se_unconditional_cochran": round(float(np.sqrt(v_p + v_r)), 2),
         }
 
-    var_uncond = var_cond + var_rand_penalty
+    var_uncond = var_prop + var_rand_penalty
     se_cond = float(np.sqrt(var_cond))
     se_uncond = float(np.sqrt(var_uncond))
-    lo = max(0.0, total_exact - Z95 * se_uncond)
-    hi = min(float(total_dets), total_exact + Z95 * se_uncond)
+    lo_c = max(0.0, total_exact - Z95 * se_cond)
+    hi_c = min(float(total_dets), total_exact + Z95 * se_cond)
+    lo_u = max(0.0, total_exact - Z95 * se_uncond)
+    hi_u = min(float(total_dets), total_exact + Z95 * se_uncond)
     w_sum = float(detections_df["audit_weight"].sum()) if "audit_weight" in detections_df.columns else total_exact
     return {
         "estimator": "post_stratified",
@@ -241,9 +265,11 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
         "se_conditional_fpc": round(se_cond, 2),
         "se_unconditional_cochran": round(se_uncond, 2),
         "variance_conditional_fpc": round(var_cond, 2),
+        "variance_proportional_fpc": round(var_prop, 2),
         "variance_random_cell_penalty": round(var_rand_penalty, 2),
         "variance_unconditional_cochran": round(var_uncond, 2),
-        "ci95_unconditional_normal": [round(lo, 1), round(hi, 1)],
+        "ci95_conditional_normal": [round(lo_c, 1), round(hi_c, 1)],
+        "ci95_unconditional_normal": [round(lo_u, 1), round(hi_u, 1)],
         "per_type": per_type,
     }
 
@@ -392,17 +418,25 @@ def spatial_concentration(upazila_df, season=None):
 
 
 def score_calibration(detections_df):
-    """Audited precision across detector score quartiles, Brier score, and footprint score separation."""
+    """Audited precision across detector score quartiles (raw and HT design-weighted), Brier score, and separation."""
     au = detections_df[detections_df["audit_item"].notna()].copy()
     if au.empty:
-        return {"audited": 0, "brier_score": None, "quartiles": []}
+        return {"audited": 0, "brier_score": None, "brier_score_ht": None, "quartiles": []}
     _validate_labels(au["audit_label"])
     au["ok"] = (au["audit_label"] == "kiln").astype(float)
-    brier = float(np.mean((au["score"].to_numpy(dtype=np.float64) - au["ok"].to_numpy(dtype=np.float64)) ** 2))
+    pop_counts = detections_df["type"].value_counts()
+    aud_counts = au["type"].value_counts()
+    au["ht_w"] = au["type"].map(lambda t: float(pop_counts.get(t, 0)) / float(aud_counts[t]))
+    sq_err = (au["score"].to_numpy(dtype=np.float64) - au["ok"].to_numpy(dtype=np.float64)) ** 2
+    brier = float(np.mean(sq_err))
+    w_arr = au["ht_w"].to_numpy(dtype=np.float64)
+    brier_ht = float(np.average(sq_err, weights=w_arr)) if w_arr.sum() > 0 else None
     quartiles = []
     if au["score"].nunique() >= 4:
-        au["q"] = pd.qcut(au["score"], 4)
+        au["q"] = pd.qcut(au["score"], 4, duplicates="drop")
         for interval, grp in au.groupby("q", observed=False):
+            gw = grp["ht_w"].to_numpy(dtype=np.float64)
+            p_ht = float(np.average(grp["ok"].to_numpy(dtype=np.float64), weights=gw)) if gw.sum() > 0 else None
             quartiles.append(
                 {
                     "score_min": round(float(interval.left), 4),
@@ -410,6 +444,7 @@ def score_calibration(detections_df):
                     "n": len(grp),
                     "kilns": int(grp["ok"].sum()),
                     "precision": round(float(grp["ok"].mean()), 3),
+                    "precision_ht": round(p_ht, 3) if p_ht is not None else None,
                 }
             )
     med_in = detections_df.loc[detections_df["in_skdb_footprint"], "score"].median()
@@ -417,6 +452,7 @@ def score_calibration(detections_df):
     return {
         "audited": len(au),
         "brier_score": round(brier, 4),
+        "brier_score_ht": round(brier_ht, 4) if brier_ht is not None else None,
         "median_score_inside_footprint": round(float(med_in), 4) if pd.notna(med_in) else None,
         "median_score_outside_footprint": round(float(med_out), 4) if pd.notna(med_out) else None,
         "quartiles": quartiles,
@@ -456,6 +492,16 @@ def run_diagnostics(data_dir="data", seasons=("2024-25", "2018-19")):
         dets_df = pd.read_parquet(root / f"detections_{season}.parquet")
         strat = stratified_fpc_inference(audit_df, dets_df)
         post = post_stratified_inference(dets_df)
+        var_red_cond_pct = (
+            round(100.0 * (1.0 - post["variance_conditional_fpc"] / strat["variance_fpc"]), 2)
+            if strat.get("variance_fpc", 0) > 0
+            else 0.0
+        )
+        se_red_cond_pct = (
+            round(100.0 * (1.0 - post["se_conditional_fpc"] / strat["se_fpc"]), 2)
+            if strat.get("se_fpc", 0) > 0
+            else 0.0
+        )
         var_red_pct = (
             round(100.0 * (1.0 - post["variance_unconditional_cochran"] / strat["variance_fpc"]), 2)
             if strat.get("variance_fpc", 0) > 0
@@ -472,6 +518,8 @@ def run_diagnostics(data_dir="data", seasons=("2024-25", "2018-19")):
             "type_stratified": strat,
             "post_stratified": post,
             "post_stratification_gain": {
+                "variance_reduction_conditional_pct": var_red_cond_pct,
+                "se_reduction_conditional_pct": se_red_cond_pct,
                 "variance_reduction_pct": var_red_pct,
                 "se_reduction_pct": se_red_pct,
             },

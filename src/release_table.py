@@ -33,6 +33,9 @@ from season import dedupe
 MIN_CELL = 5
 
 
+VALID_LABELS = frozenset({"kiln", "not_kiln", "unsure"})
+
+
 def xy(g):
     g = g.to_crs(32646)
     return np.c_[g.geometry.x, g.geometry.y]
@@ -40,13 +43,37 @@ def xy(g):
 
 def apply_audit_weights(k, au, min_cell=MIN_CELL):
     """Attach audit labels and post-stratified precision weights to detections DataFrame `k`."""
+    if min_cell < 1:
+        raise ValueError(f"min_cell must be >= 1, got {min_cell}")
     k = k.copy()
     au = au.copy()
-    dd, ii = cKDTree(np.c_[k.lon, k.lat]).query(np.c_[au.lon, au.lat])
+    if "audit_item" not in k.columns:
+        k["audit_item"] = pd.array([pd.NA] * len(k), dtype="Int64")
+    if "audit_label" not in k.columns:
+        k["audit_label"] = None
+    if au.empty:
+        k["audit_weight"] = np.nan
+        counts = k.groupby(["type", "in_skdb_footprint"]).size()
+        return k, {
+            "cells": {},
+            "min_cell": min_cell,
+            "detections": {f"{t}|{'inside' if f else 'outside'}": int(v) for (t, f), v in counts.items()},
+            "post_stratified_total": None,
+        }
+    if k.empty:
+        raise ValueError("audit items must be detections from this file (detections table is empty)")
+    labels = set(au["label"].dropna().unique())
+    if au["label"].isna().any() or not labels.issubset(VALID_LABELS):
+        invalid = sorted(labels - VALID_LABELS)
+        raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
+    dd, ii = cKDTree(np.c_[k.lon.values, k.lat.values]).query(np.c_[au.lon.values, au.lat.values])
     if not (dd < 1e-7).all():
         raise ValueError("audit items must be detections from this file")
-    k.loc[ii, "audit_item"] = au.item.values
-    k.loc[ii, "audit_label"] = au.label.values
+    if len(np.unique(ii)) != len(ii):
+        raise ValueError("duplicate audit items matched the same detection")
+    matched_idx = k.index[ii]
+    k.loc[matched_idx, "audit_item"] = au.item.values
+    k.loc[matched_idx, "audit_label"] = au.label.values
     au["in_skdb_footprint"] = k.in_skdb_footprint.values[ii]
     au["ok"] = au.label == "kiln"
     by_type = au.groupby("type").ok.mean()
@@ -75,6 +102,17 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
 
 def aggregate_upazilas(k, adm3, season):
     """Spatially join detections to adm3 upazila polygons and compute raw & adjusted counts."""
+    base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
+    if k.empty:
+        u = base.copy()
+        for t in CLASSES:
+            u[t] = 0
+        u["detections"] = 0
+        u["kilns_adjusted"] = 0.0
+        safe_area = u["area_sqkm"].where(u["area_sqkm"] > 0)
+        u["kilns_adjusted_per_100km2"] = (u["kilns_adjusted"] / safe_area * 100).round(2)
+        u.insert(0, "season", season)
+        return u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
     j = gpd.sjoin(
         k[["type", "audit_weight", "geometry"]],
         adm3[["adm3_pcode", "geometry"]],
@@ -85,12 +123,15 @@ def aggregate_upazilas(k, adm3, season):
     for t in CLASSES:
         if t not in c:
             c[t] = 0
-    base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
     u = base.join(c[CLASSES]).fillna(0)
     u[CLASSES] = u[CLASSES].astype(int)
     u["detections"] = u[CLASSES].sum(axis=1)
-    u["kilns_adjusted"] = j.groupby("adm3_pcode").audit_weight.sum().reindex(u.index).fillna(0).round(1)
-    u["kilns_adjusted_per_100km2"] = (u.kilns_adjusted / u.area_sqkm * 100).round(2)
+    if k["audit_weight"].isna().all():
+        u["kilns_adjusted"] = np.nan
+    else:
+        u["kilns_adjusted"] = j.groupby("adm3_pcode").audit_weight.sum().reindex(u.index).fillna(0.0).round(1)
+    safe_area = u["area_sqkm"].where(u["area_sqkm"] > 0)
+    u["kilns_adjusted_per_100km2"] = (u["kilns_adjusted"] / safe_area * 100).round(2)
     u.insert(0, "season", season)
     return u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
 
@@ -132,9 +173,13 @@ def main(argv=None):
     k = g0[g0.score >= a.thr].copy().reset_index(drop=True)
     k["season"] = a.season
     k["in_skdb_footprint"] = k.within(cover).values
-    dist, idx = cKDTree(xy(labels)).query(xy(k))
-    k["skdb_match_dist_m"] = np.where(dist <= MATCH_M, dist.round(1), np.nan)
-    k["skdb_match_id"] = np.where(dist <= MATCH_M, labels.skdb_id.values[idx], None)
+    if len(labels) and len(k):
+        dist, idx = cKDTree(xy(labels)).query(xy(k))
+        k["skdb_match_dist_m"] = np.where(dist <= MATCH_M, dist.round(1), np.nan)
+        k["skdb_match_id"] = np.where(dist <= MATCH_M, labels.skdb_id.values[idx], None)
+    else:
+        k["skdb_match_dist_m"] = np.nan
+        k["skdb_match_id"] = None
     k["audit_item"] = pd.array([pd.NA] * len(k), dtype="Int64")
     k["audit_label"] = None
     cells = {}

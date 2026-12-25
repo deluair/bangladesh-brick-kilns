@@ -18,6 +18,10 @@ def run(model, data, split):
 
 
 def at(box, thr):
+    if len(box.px) == 0:
+        raise ValueError("evaluation box has empty threshold axis px")
+    if not (0.0 <= thr <= 1.0):
+        raise ValueError(f"threshold must lie in [0, 1], got {thr}")
     i = int(np.argmin(np.abs(box.px - thr)))
     out = {"mAP50": round(float(box.map50), 4), "mAP50_95": round(float(box.map), 4), "per_type": {}}
     for j, c in enumerate(box.ap_class_index):
@@ -34,7 +38,7 @@ def evaluate_model(weights, ds_root="/content/ds", out_path="/content/out/metric
 
     model = YOLO(weights)
     val = run(model, f"{ds_root}/kilns.yaml", "val")
-    mean_f1 = val.f1_curve.mean(0)
+    mean_f1 = np.nanmean(val.f1_curve, axis=0)
     thr = float(val.px[int(np.argmax(mean_f1))])
     res = {"threshold_from_val": round(thr, 3), "val": at(val, thr)}
     res["test"] = at(run(model, f"{ds_root}/kilns.yaml", "test"), thr)

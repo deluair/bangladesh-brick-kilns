@@ -6,6 +6,7 @@ how often the visual labels agree with the benchmark labels.
 usage: python audit_crosscheck.py audit.csv [detections.parquet] [--adm0 PATH] [--skdb DIR]
 """
 import argparse
+import re
 
 import geopandas as gpd
 import numpy as np
@@ -28,7 +29,7 @@ def crosscheck(audit_df, adm0_path, skdb_root, detections_path=None):
     cover = areas["train"].union(areas["val"]).union(areas["test"])
     g = gpd.GeoDataFrame(audit_df.copy(), geometry=gpd.points_from_xy(audit_df.lon, audit_df.lat), crs=4326)
     g["in_skdb_footprint"] = g.within(cover)
-    if len(labels):
+    if len(labels) and len(g):
         g["skdb_kiln_within_60m"] = cKDTree(_to_utm(labels)).query(_to_utm(g))[0] <= MATCH_M
     else:
         g["skdb_kiln_within_60m"] = False
@@ -73,7 +74,12 @@ def main(argv=None):
     g, post_strat, in_footprint_total = crosscheck(audit_df, args.adm0, args.skdb, args.detections)
     print("audited", len(g), "| inside SKDB footprint", int(g.in_skdb_footprint.sum()))
     print(pd.crosstab([g["type"], g["where"]], g["label"], margins=True).to_string())
-    out_csv = args.out or args.audit_csv.replace(".csv", "_crosscheck.csv")
+    default_out = (
+        re.sub(r"\.csv$", "_crosscheck.csv", args.audit_csv)
+        if args.audit_csv.endswith(".csv")
+        else f"{args.audit_csv}_crosscheck.csv"
+    )
+    out_csv = args.out or default_out
     g.drop(columns="geometry").to_csv(out_csv, index=False)
     if post_strat is not None:
         print(post_strat.to_string())

@@ -31,7 +31,10 @@ def chip_table(root):
                 with open(lab) as fh:
                     for ln in fh:
                         if ln.strip():
-                            n[int(ln.split()[0])] += 1
+                            cid = int(ln.split()[0])
+                            if not (0 <= cid < len(CLASSES)):
+                                raise ValueError(f"invalid class id {cid} in {lab}")
+                            n[cid] += 1
             rows.append((split, stem, lat, lon, *n))
     return pd.DataFrame(rows, columns=["orig_split", "stem", "lat", "lon", *CLASSES])
 
@@ -42,6 +45,13 @@ def assign(df, bd_bbox=(88.0, 20.5, 92.7, 26.7)):
         for col in ("n", "bx", "by", "split", "in_bd_bbox"):
             df[col] = pd.Series(dtype=object if col == "split" else (bool if col == "in_bd_bbox" else int))
         return df
+    if not (
+        np.isfinite(df.lat.values).all()
+        and np.isfinite(df.lon.values).all()
+        and df.lat.between(-90.0, 90.0).all()
+        and df.lon.between(-180.0, 180.0).all()
+    ):
+        raise ValueError("chip coordinates must be finite WGS84 lat/lon values")
     df["n"] = df[CLASSES].sum(axis=1)
     df["bx"] = np.floor(df.lon / BLOCK).astype(int)
     df["by"] = np.floor(df.lat / BLOCK).astype(int)

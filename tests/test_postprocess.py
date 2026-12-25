@@ -113,6 +113,15 @@ def test_label_kilns_validate_and_count_labels_end_to_end(tmp_path):
         assert split_metrics["recall"] == 1.0
         assert split_metrics["precision"] == 1.0
 
+    # Zero detections inside labelled split must report recall = 0.0 and precision = None (not omit split)
+    empty_dets = dets.iloc[0:0].copy()
+    zero_metrics = postprocess.validate(empty_dets, labels, areas, blocks)
+    assert len(zero_metrics) >= 1
+    for split_metrics in zero_metrics.values():
+        assert split_metrics["detections"] == 0
+        assert split_metrics["recall"] == 0.0
+        assert split_metrics["precision"] is None
+
 
 def test_audit_crosscheck_classifies_inside_matched_unmatched_and_outside(tmp_path):
     skdb = tmp_path / "skdb"

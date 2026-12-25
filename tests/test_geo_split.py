@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 import geo_split
 
@@ -76,3 +77,14 @@ def test_assign_handles_empty_and_zero_kiln_inputs():
     res_zeros = geo_split.assign(zeros)
     assert len(res_zeros) == 10
     assert set(res_zeros["split"]) == {"train", "val", "test"}
+
+
+def test_chip_table_rejects_negative_or_out_of_range_class_id(tmp_path):
+    (tmp_path / "train" / "images").mkdir(parents=True)
+    (tmp_path / "train" / "yolo_obb_labels").mkdir(parents=True)
+    (tmp_path / "train" / "images" / "23.25000_90.25000.png").write_bytes(b"")
+    (tmp_path / "train" / "yolo_obb_labels" / "23.25000_90.25000.txt").write_text(
+        "-1 0.1 0.1 0.2 0.1 0.2 0.2 0.1 0.2\n"
+    )
+    with pytest.raises(ValueError, match="invalid class id"):
+        geo_split.chip_table(str(tmp_path))

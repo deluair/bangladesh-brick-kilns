@@ -49,6 +49,44 @@ def bd_polygon(adm0_path):
     return gpd.read_file(adm0_path).to_crs(4326).union_all()
 
 
+def _processing_baseline(item):
+    raw = item.properties.get("s2:processing_baseline")
+    try:
+        return float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _overpass_key(item):
+    """Canonical key for one Sentinel-2 overpass: (MGRS tile, acquisition timestamp).
+
+    Planetary Computer retains both legacy PB 02.xx and ESA Collection-1 reprocessed PB 05.00
+    items for the same pass; deduplicating on this key prevents double-weighting one date in
+    the K-scene dry-season median composite.
+    """
+    tile = item.properties.get("s2:mgrs_tile", "")
+    dt = str(item.properties.get("datetime", ""))[:19]
+    if not dt:
+        parts = str(item.id).split("_")
+        dt = parts[2] if len(parts) >= 3 else str(item.id)
+    return (tile, dt)
+
+
+def dedupe_overpasses(items):
+    """Keep one STAC item per satellite overpass, preferring highest processing baseline."""
+    best = {}
+    for it in items:
+        key = _overpass_key(it)
+        nodata = it.properties.get("s2:nodata_pixel_percentage")
+        nodata = float(nodata) if nodata is not None else 100.0
+        cloud = it.properties.get("eo:cloud_cover")
+        cloud = float(cloud) if cloud is not None else 100.0
+        rank = (-_processing_baseline(it), nodata > 40.0, cloud, str(it.id))
+        if key not in best or rank < best[key][0]:
+            best[key] = (rank, it)
+    return [pair[1] for pair in best.values()]
+
+
 def select_scenes(season, bd):
     import planetary_computer
     import pystac_client
@@ -64,9 +102,16 @@ def select_scenes(season, bd):
         by_tile.setdefault(it.properties["s2:mgrs_tile"], []).append(it)
     picks = {}
     for tile, its in by_tile.items():
-        its.sort(key=lambda i: (i.properties.get("s2:nodata_pixel_percentage", 0) > 40,
-                                i.properties["eo:cloud_cover"]))
-        picks[tile] = its[:K]
+        unique_its = dedupe_overpasses(its)
+        unique_its.sort(
+            key=lambda i: (
+                (i.properties.get("s2:nodata_pixel_percentage") or 0) > 40,
+                i.properties.get("eo:cloud_cover") if i.properties.get("eo:cloud_cover") is not None else 100.0,
+                -_processing_baseline(i),
+                str(i.id),
+            )
+        )
+        picks[tile] = unique_its[:K]
     return picks
 
 
@@ -98,10 +143,39 @@ def _meta(tile, items, valid, t0):
             "seconds": round(time.time() - t0, 1)}
 
 
+def median_composite_band(arrays, baselines, use_mask):
+    """Compute baseline-harmonised uint16 per-pixel median for one spectral band across N scenes.
+
+    Scenes with ESA processing baseline >= 04.00 have their +1000 DN offset removed before
+    taking the median across valid observations; pixels with zero valid observations return 0.
+    """
+    n = len(arrays)
+    if n == 0:
+        raise ValueError("median_composite_band requires at least one scene array")
+    if len(baselines) != n or use_mask.shape[0] != n:
+        raise ValueError("arrays, baselines, and use_mask must share the same scene count")
+    height, width = arrays[0].shape
+    cnt = np.asarray(use_mask, dtype=bool).sum(axis=0)
+    stack = np.empty((n, height, width), np.uint16)
+    for k, (arr, pb) in enumerate(zip(arrays, baselines)):
+        a = np.asarray(arr, dtype=np.int32)
+        if float(pb or 0.0) >= 4.0:
+            a = a - 1000  # PB 04.00+ adds a +1000 DN offset
+        stack[k] = np.where(use_mask[k], np.clip(a, 1, 65534), 65535)
+    stack.sort(axis=0)
+    lo = np.take_along_axis(stack, np.clip((cnt - 1) // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
+    hi = np.take_along_axis(stack, np.clip(cnt // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
+    med = ((lo + hi) // 2).astype(np.uint16)
+    med[cnt == 0] = 0
+    return med
+
+
 def composite_tile(tile, items, out_dir):
     """Write <tile>.tif and return its metadata. Existing composites are kept; only metadata is rebuilt."""
     import rasterio
 
+    if not items:
+        raise ValueError(f"composite_tile({tile!r}) requires at least one STAC item")
     out = f"{out_dir}/{tile}.tif"
     t0 = time.time()
     if os.path.exists(out):
@@ -116,26 +190,13 @@ def composite_tile(tile, items, out_dir):
     # pixels with no clear observation fall back to every observation that has data
     use = valid | ((~valid.any(0))[None] & anydata)
     del anydata
-    cnt = use.sum(0)
-    n = len(items)
+    baselines = [_processing_baseline(it) for it in items]
     comp = np.zeros((3, height, width), np.uint16)
     for bi, b in enumerate(BANDS):
         with cf.ThreadPoolExecutor(8) as ex:
             arrs = list(ex.map(lambda it, band=b: _read(it.assets[band].href)[0], items))
-        stack = np.empty((n, height, width), np.uint16)
-        for k, (it, a) in enumerate(zip(items, arrs)):
-            a = a.astype(np.int32)
-            if float(it.properties.get("s2:processing_baseline", "0")) >= 4.0:
-                a -= 1000          # PB 04.00+ adds a +1000 DN offset
-            stack[k] = np.where(use[k], np.clip(a, 1, 65534), 65535)
+        comp[bi] = median_composite_band(arrs, baselines, use)
         del arrs
-        stack.sort(axis=0)
-        lo = np.take_along_axis(stack, np.clip((cnt - 1) // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
-        hi = np.take_along_axis(stack, np.clip(cnt // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
-        med = ((lo + hi) // 2).astype(np.uint16)
-        med[cnt == 0] = 0
-        comp[bi] = med
-        del stack, lo, hi, med
     prof.update(count=3, dtype="uint16", compress="deflate", predictor=2, tiled=True,
                 blockxsize=512, blockysize=512, nodata=0, BIGTIFF="IF_SAFER")
     with rasterio.open(out + ".part", "w", **prof) as dst:
@@ -146,7 +207,12 @@ def composite_tile(tile, items, out_dir):
 
 def stretch(chip):
     """SentinelKilnDB normalisation: per chip, per band (x - min) / (max - min + 1e-5) * 255."""
-    c = chip.astype(np.float64)
+    arr = np.asarray(chip)
+    if arr.ndim != 3 or arr.size == 0:
+        raise ValueError(f"chip must be a non-empty 3D (C, H, W) array, got shape {arr.shape}")
+    c = arr.astype(np.float64, copy=False)
+    if np.issubdtype(arr.dtype, np.floating) and not np.isfinite(c).all():
+        raise ValueError("chip contains NaN or infinite values")
     mn = c.min(axis=(1, 2), keepdims=True)
     mx = c.max(axis=(1, 2), keepdims=True)
     return ((c - mn) / (mx - mn + 1e-5) * 255).astype(np.uint8)
@@ -202,14 +268,21 @@ def detect_tile(model, path, bd_buf_utm, conf=0.05, batch=512, half=True):
 
 def dedupe(df, radius_m=40.0):
     """Greedy suppression by score within radius_m, in a single metric CRS (UTM 46N)."""
+    if not np.isfinite(radius_m) or radius_m < 0:
+        raise ValueError(f"radius_m must be finite and non-negative, got {radius_m!r}")
     if df.empty:
         return df.reset_index(drop=True)
     from pyproj import Transformer
     from scipy.spatial import cKDTree
 
+    lon = np.asarray(df.lon.values, dtype=np.float64)
+    lat = np.asarray(df.lat.values, dtype=np.float64)
+    score = np.asarray(df.score.values, dtype=np.float64)
+    if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.isfinite(score).all()):
+        raise ValueError("dedupe requires finite lon, lat, and score values")
     t = Transformer.from_crs(4326, 32646, always_xy=True)
-    x, y = t.transform(df.lon.values, df.lat.values)
-    order = np.argsort(-df.score.values)
+    x, y = t.transform(lon, lat)
+    order = np.argsort(-score, kind="mergesort")
     xy = np.c_[x, y][order]
     tree = cKDTree(xy)
     keep = np.ones(len(xy), bool)

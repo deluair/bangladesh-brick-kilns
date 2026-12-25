@@ -3,18 +3,25 @@
 An open, repeatable census of brick kilns in Bangladesh by upazila, built from free 10 m Sentinel-2 L2A imagery and a
 YOLO11s-OBB oriented-box detector trained on SentinelKilnDB.
 
-**Headline (2024-25 dry season): about 6,700 kilns are visible in Bangladesh** (type-stratified audit-adjusted estimate:
-**6,712**; 95% Kish-adjusted Wilson range **5,362–8,050**, or about **5,400–8,100**). This agrees with SentinelKilnDB's
-**6,701** deduplicated labelled kilns in Bangladesh. The detector itself produces **13,306** merged detections at the
-validation-selected threshold (`0.328`); a blind visual audit of 150 detections found **0.504** weighted precision.
+**Headline (2024-25 dry season): ~6,700 brick kilns are visible in Bangladesh** (type-stratified audit-adjusted estimate:
+**6,712** [`6,711.6` exact]; finite-population-corrected stratified SE **705.7**; 95% Kish-adjusted Wilson range
+**5,362–8,050** from 3-dp bounds / **5,364–8,055** unrounded, Student-*t* range **5,303–8,121**). Footprint
+post-stratification (`type × SentinelKilnDB footprint`, `MIN_CELL = 5`) yields **6,950.4** (`6,950.1` exact; Cochran
+unconditional SE **596.0**, `-28.7%` variance reduction, 95% normal CI **5,782–8,118**). Both align with
+SentinelKilnDB's **6,701** deduplicated labelled kilns in Bangladesh. The detector itself produces **13,306** merged
+detections at the validation-selected threshold (`0.328`); a blind visual audit of 150 detections found **0.504**
+weighted precision.
 
 This release (`v0.1.0`) covers two dry seasons (1 November to 31 March):
 
 - **2024-25**: in-period with SentinelKilnDB imagery, validated against held-out geographic blocks, and audited.
-- **2018-19**: counted and audited (`16,323` raw detections; `5,416` audit-adjusted, 95% range `4,048–6,986`), but its
-  audited precision (`0.332`) is too low and its confidence interval overlaps 2024-25. **No inter-season change is claimed.**
+- **2018-19**: counted and audited (`16,323` raw detections; `5,416` audit-adjusted, FPC SE `768.4`, 95% Kish-Wilson
+  range `4,048–6,986`), but audited precision drops to `0.332` and a formal two-season test fails to reject zero change
+  (`Δ = +1,296`, `SE = 1,043`, Welch-*t* `p = 0.216`). **No inter-season change is claimed.**
 
-All counts below are deterministic outputs of `src/` computed on 2026-09-27 and verified locally via `scripts/verify.sh`.
+All census tables are deterministic outputs of `src/` (`v0.1.0`, SHA-256 locked in [release/ASSETS.md](release/ASSETS.md));
+policy and air-quality benchmarks were freshly verified against primary official portals on **2026-12-25** and all code,
+statistical invariants, and integrity checks are verified locally via [scripts/verify.sh](scripts/verify.sh).
 
 ---
 
@@ -33,9 +40,10 @@ flowchart TD
 
     DET --> CLEAN["src/postprocess.py (edge >= 8 px, 40 m UTM 46N dedupe, score >= 0.328, adm0 clip)"]
     CLEAN --> SHEET["src/audit_sheet.py (150 blind chips: 50 per class, 6x zoom)"]
-    SHEET --> AUDIT["src/audit_summary.py & src/audit_crosscheck.py (Kish Wilson 95% CI, SKDB overlap)"]
+    SHEET --> AUDIT["src/audit_summary.py & src/audit_crosscheck.py (Kish Wilson & FPC SE, SKDB overlap)"]
     CLEAN --> REL["src/release_table.py (MIN_CELL = 5 post-stratified weights, 507 OCHA adm3 upazilas)"]
     AUDIT --> REL
+    REL --> DIAG["src/census_diagnostics.py (Cochran PS variance, two-season test, Gini/HHI, calibration)"]
     REL --> OUT["Committed Outputs (data/detections_*.parquet, data/upazila_kilns.csv, data/audit_cells_*.json)"]
 ```
 
@@ -50,28 +58,64 @@ flowchart TD
 
 Official registries are infrequent and difficult to verify independently:
 
-- Brooks et al. ([NBER Working Paper 32794](https://www.nber.org/papers/w32794)) cite the Department of Environment's
-  2023 list of registered kilns: zigzag kilns are 81% of registered kilns (p. 3), and there are 6,352 of them (p. 10).
-  This citation is second-hand: the Department's own report was not read for this release.
+- **Historical registry baseline (2023 DoE list, via Brooks et al.):** Brooks et al.
+  ([NBER Working Paper 32794](https://www.nber.org/papers/w32794); *Science*,
+  [doi:10.1126/science.adr7394](https://www.science.org/doi/10.1126/science.adr7394)) cite the Department of
+  Environment's 2023 list of registered kilns: zigzag kilns represent 81% of registered kilns (p. 3), totalling 6,352
+  zigzag kilns (p. 10). This remains a second-hand 2023 baseline because DoE's full kiln registry PDF is not publicly
+  linked on `doe.gov.bd` as of `2026-12-25`.
 - No public, repeatable yearly upazila census exists that third parties can inspect end to end.
 
-### Why Kilns Matter
+### Why Kilns Matter (Live Primary-Source Policy Context, Checked `2026-12-25`)
 
-- **Air quality.** Kilns fire during the dry months, when Bangladesh's ambient PM2.5 peaks.
-  - Brooks et al. give the firing season as November to May (working-paper p. 11,
-    [NBER Working Paper 32794](https://www.nber.org/papers/w32794); also in *Science*,
-    [doi:10.1126/science.adr7394](https://www.science.org/doi/10.1126/science.adr7394)).
-  - In their randomised trial across 276 zigzag kilns, improved operating practice cut PM2.5 emissions by 0.45 t per
-    kiln per year (abstract), reported in the main text as a 9.0% drop over the firing season (p. 5).
-- **Health.** A systematic review and meta-analysis of brick-kiln pollution (Nicolaou et al. 2024, *Environmental
-  Research* 257, 119220; [CDC Stacks 208208](https://stacks.cdc.gov/view/cdc/208208)) summarises South Asian
-  source-apportionment studies: depending on location and model, kilns contributed 20% to 41% of ambient PM2.5
-  (section 3.5, p. 5).
+- **Peak dry-season air quality vs. monsoon baseline (DoE primary telemetry & PDFs, checked `2026-12-25`).** Kilns fire
+  during the November–May dry season (Brooks et al., p. 11), driving acute winter particulate spikes in the Greater
+  Dhaka kiln belt (**1,028.6** adjusted kilns across Dhaka, Gazipur, Narayanganj, Munshiganj, Manikganj, Tangail, and
+  Narsingdi — **14.8%** of national kilns on **7.4%** of land area, location quotient **1.99**):
+  - *Live peak-season telemetry (`2026-12-25 09:05 BST`)*: DoE's real-time CAMS network recorded a **328.3 (Hazardous)**
+    active 3-station Dhaka PM2.5 AQI mean — DoE Agargaon **373** (Hazardous), BARC Farmgate **327** (Hazardous), and BUET
+    **285** (Very Unhealthy), with Savar (Bangladesh's #3 kiln upazila, **75.8** adjusted kilns / **26.55 per 100 km²**)
+    at **163** (Unhealthy; Darussalam PM2.5 sensor offline) ([DoE Real-Time AQI Portal](http://180.211.164.219:85/)).
+  - *Newest official DoE Daily AQI PDF (`2026-12-17`, pub. `2026-12-20`)*: Dhaka PM2.5 AQI **194** (Unhealthy, station
+    range `185–209`), BSRM Chattogram **287**, Rangpur **281**, Gazipur **246**, Gopalganj **238**, Brahmanbaria **223**,
+    and Savar **151**
+    ([DoE Daily AQI PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-doe/2026/11/c2f25b87-652c-401b-8ebb-9d36e93d38b9.pdf)).
+  - *Monsoon baseline (`June 2026`, pub. `2026-09-14`, 31-station network)*: Dhaka's June daily AQI mean was **118.0**
+    (range `84–156`)
+    ([DoE Monthly Report PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-doe/2026/8/57e0d102-4086-4c05-a2a8-fd1126bace59.pdf)) —
+    placing the Dec 25 firing-season Dhaka reading at **2.78×** the monsoon mean.
+  - *Abatement leverage*: In Brooks et al.'s randomised trial across 276 zigzag kilns, improved firing practice cut PM2.5
+    emissions by **0.45 t/kiln/yr** (abstract), a **9.0%** reduction over the firing season (p. 5).
+- **Health burden & household financial exposure (WHO GHO `2026-12-15` release, checked `2026-12-25`).** A systematic
+  review of South Asian source-apportionment studies (Nicolaou et al. 2024, *Environmental Research* 257, 119220;
+  [CDC Stacks 208208](https://stacks.cdc.gov/view/cdc/208208), sec. 3.5, p. 5) finds brick kilns contribute **20%–41%**
+  of ambient PM2.5. Because Bangladesh's out-of-pocket health expenditure reached **80.49%** of current health
+  expenditure in 2024 (WHO GHO `GHED_OOPSCHE_SHA2011`,
+  [WHO GHO API](https://ghoapi.azureedge.net/api/GHED_OOPSCHE_SHA2011?$filter=SpatialDim%20eq%20%27BGD%27%20or%20SpatialDim%20eq%20%27IND%27%20or%20SpatialDim%20eq%20%27PAK%27%20or%20SpatialDim%20eq%20%27LKA%27%20or%20SpatialDim%20eq%20%27VNM%27),
+  vs. India **50.14%** and Viet Nam **34.01%**), pollution-induced respiratory and cardiovascular morbidity falls
+  overwhelmingly on household cash budgets across a population of **175.69M** (2025, World Bank WDI `SP.POP.TOTL`,
+  `2026-12-16` release,
+  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/SP.POP.TOTL?date=2015:2026&format=json&per_page=1000)).
+- **Alluvial cropland competition & low-carbon baseline (BBS `2026-12-21` & WDI `2026-12-16`, checked `2026-12-25`).**
+  Bangladesh's final FY 2025-26 clean rice harvest reached **41.106 MMT** (`41,105,900 MT`, `+1.17%` YoY) across
+  **11.520M ha** (`115,197 km²` gross cropped across Aus `945,170 ha`, Aman `5,735,186 ha`, and Boro `4,839,381 ha`;
+  [BBS Agriculture Wing](https://bbs.gov.bd/pages/static-pages/6922e0f6933eb65569e29564),
+  [Signed Boro PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-bbs/2026/11/a30d5ec2-282f-4c01-a939-d34976665b16.pdf)),
+  with agriculture contributing **11.42%** of GDP in 2025 (`NV.AGR.TOTL.ZS`,
+  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/NV.AGR.TOTL.ZS?date=2015:2026&format=json&per_page=1000)).
+  Although national per-capita CO2 remains low at **0.7155 t CO2e/capita** (`2024`, `EN.GHG.CO2.PC.CE.AR5`; total GHG
+  excl. LULUCF **1.2723 t CO2e/capita**,
+  [WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.CO2.PC.CE.AR5?date=2015:2026&format=json&per_page=1000)),
+  clay brickfields directly compete for fertile floodplain topsoil and emit concentrated black carbon and PM2.5.
+- **Dry-season optical window (BMD `2026-12-25`).** On `2026-12-25`, **51/51** Bangladesh Meteorological Department
+  synoptic stations recorded `00 mm` 24-hour rain ([BMD 120h Forecast PDF](https://server6.bmd.gov.bd/file/2026/12/25/pdf/214365.pdf)),
+  following `5.28 hrs/day` average sunshine during 15–21 Dec ([BMD Agromet PDF](https://server6.bmd.gov.bd/file/2026/12/22/pdf/214213.pdf)) —
+  the dry winter meteorology that makes cloud-free Sentinel-2 brick-kiln compositing repeatable every season.
 - **Technology.** Zigzag kilns burn less fuel per brick than FCBKs.
-  - The same review (section 3.9, pp. 15–16) cites a study of 18 kilns in Greater Dhaka (Haque et al. 2018), where
-    FCBKs had the highest fuel-based emission factors for black carbon and PM2.5.
-  - It also cites a Kathmandu Valley study of 4 FCBKs and 3 zigzag kilns (Nepal et al. 2019), suggesting FCBK-to-zigzag
-    conversion could cut emissions per kilogram of fired brick by roughly 40% for PM2.5 and 55% for black carbon.
+  - Nicolaou et al. (2024, section 3.9, pp. 15–16) cite a study of 18 kilns in Greater Dhaka (Haque et al. 2018), where
+    FCBKs had the highest fuel-based emission factors for black carbon and PM2.5, and a Kathmandu Valley study of 4 FCBKs
+    and 3 zigzag kilns (Nepal et al. 2019), suggesting FCBK-to-zigzag conversion cuts emissions per kilogram of fired
+    brick by roughly 40% for PM2.5 and 55% for black carbon.
   - Tracking kiln design across seasons would track adoption of cleaner kilns, but this release treats the type split
     as indicative only because FCBK classification recall is weak.
 
@@ -198,6 +242,11 @@ mean AP50 is `0.728` (`(0.5479 + 0.9082) / 2`).
 
 The no-clear share includes off-swath tile corners and therefore upper-bounds cloud loss over land. Scene metadata lives
 in [data/scenes_2024-25.jsonl](data/scenes_2024-25.jsonl) and [data/scenes_2018-19.jsonl](data/scenes_2018-19.jsonl).
+Forensic overpass auditing (`src/census_diagnostics.py`) confirms **0 duplicate satellite overpasses** across all 36
+tiles in `2024-25`, but **3 tiles** in `2018-19` (`45RYK`, `46QCJ`, `46QDJ`) included both the legacy `PB 02.12` and
+Collection-1 reprocessed `PB 05.00` items of the same overpass (4 unique passes instead of 5). `src/season.py` now
+deduplicates `(mgrs_tile, acquisition_timestamp)` via `dedupe_overpasses()` — preferring the highest processing baseline
+— so all future seasonal runs guarantee `K = 5` distinct overpasses.
 
 ### National Detection & Cleaning (`src/season.py detect`, `src/postprocess.py`)
 
@@ -265,14 +314,33 @@ National 95% CI uses Wilson's interval at the Kish effective sample size (`n_eff
 | CFCBK | outside | 8 | 23 | 18 | 49 |
 | **All** | | **60** | **40** | **50** | **150** |
 
-**Comparison of 2024-25 national count estimators:**
+**Comparison of 2024-25 national count estimators (`src/audit_summary.py`, `src/census_diagnostics.py`):**
 
-| Estimator | Kilns | Method |
-|---|---:|---|
-| Raw cleaned detections | 13,306 | Merged boxes `>= 0.328` inside Bangladesh |
-| **Audit-adjusted (headline)** | **6,712** (`5,362–8,050`) | Type-stratified detections × audited precision (`src/audit_summary.py`) |
-| Post-stratified (`src/release_table.py`) | 6,950.4 | Per-cell `(type, inside/outside SKDB)` precision with `MIN_CELL = 5` fallback to type precision |
-| SentinelKilnDB benchmark | 6,701 (`6,150` matched) | Deduplicated v4 labels inside `adm0` |
+| Estimator | Kilns | SE (FPC) | 95% Interval | Method |
+|---|---:|---:|---|---|
+| Raw cleaned detections | 13,306 | — | — | Merged boxes `>= 0.328` inside Bangladesh |
+| **Type-stratified (headline)** | **6,712** (`6,711.6`) | **705.7** | **5,362–8,050** (Kish-Wilson 3dp) / `5,303–8,121` (Satterthwaite *t*, `df = 66.2`) | Design-unbiased type-stratified precision (`src/audit_summary.py`) |
+| **Post-stratified** (`MIN_CELL = 5`) | **6,950.4** (`6,950.1` exact) | **596.0** (Cochran uncond.) | **5,782–8,118** (normal) | Per-cell `(type × SKDB footprint)` weights (`-28.7%` variance vs. type-stratified) |
+| SentinelKilnDB benchmark | 6,701 (`6,150` matched) | — | — | Deduplicated v4 labels inside `adm0` |
+
+### Statistical Inference, Spatial Concentration & Calibration Diagnostics (`src/census_diagnostics.py`)
+
+Running `python3 src/census_diagnostics.py --data-dir data` deterministically evaluates Cochran (1977) design-based
+variance estimators, spatial inequality across all 507 upazilas, and score-to-precision calibration:
+
+- **Post-stratification efficiency gain (2024-25):** Conditioning on `in_skdb_footprint` cuts unconditional variance by
+  **28.68%** (SE drops from **705.7** to **596.0**, including Cochran's `O(1/n_t²)` random-cell-size penalty of `6,692.5`
+  and exact analytic linear-combination covariance for `CFCBK|inside`'s `MIN_CELL = 5` fallback).
+- **Score calibration (2024-25):** Audited precision rises strictly monotonically across detector score quartiles
+  (Brier score `0.2008`; inside-footprint median score `0.635` vs. outside `0.427`): Q1 `(0.329–0.402]` **15.8%**
+  (`6/38`), Q2 `(0.402–0.487]` **18.9%** (`7/37`), Q3 `(0.487–0.628]` **44.7%** (`17/38`), Q4 `(0.628–0.832]`
+  **81.1%** (`30/37`). Downstream users filtering `detections_2024-25.parquet` at `score >= 0.63` obtain >80% precision
+  even without using the SentinelKilnDB footprint mask.
+- **Spatial concentration (2024-25, 507 upazilas, `145,962.1 km²`, national density `4.76 kilns / 100 km²`):**
+  Upazila Gini = **0.4961**, Herfindahl-Hirschman Index `HHI = 0.00404` (`247.4` effective equal-sized upazilas),
+  top-10 upazilas hold **10.04%** of national kilns, top-50 hold **32.87%**, and **4** upazilas record zero detections.
+  The 7-district Greater Dhaka brick belt accounts for **1,028.6** adjusted kilns (**14.80%** of Bangladesh on
+  **7.44%** of area; density **9.48 / 100 km²**, location quotient **1.99**).
 
 ### Upazila Table ([data/upazila_kilns.csv](data/upazila_kilns.csv))
 
@@ -327,10 +395,16 @@ National estimators: `16,323` raw detections; **`5,416`** audit-adjusted (`4,048
 
 **Why no change is claimed between 2018-19 and 2024-25:**
 
-- Audited precision drops from `0.504` (2024-25) to `0.332` (2018-19).
-- 95% confidence intervals overlap substantially (`4,048–6,986` vs `5,362–8,050`).
+- **Formal hypothesis test fails to reject zero change:** Using the design-unbiased type-stratified FPC estimator,
+  `2024-25 minus 2018-19` yields `Δ = +1,295.7` kilns (`SE = 1,043.3`, `z = 1.242`, Welch-Satterthwaite `df = 154.2`,
+  two-sided `p = 0.216`, 95% CI `[-749, +3,341]`). Post-stratified 2018-19 totals (`5,251.6`, SE `589.5`) cannot be
+  differenced against 2024-25 because `in_skdb_footprint` is defined from 2024-25-era SentinelKilnDB chips.
+- Audited precision drops from `0.504` (2024-25) to `0.332` (2018-19), and Q4 score precision stalls at `0.421`
+  (Brier score `0.2219` vs. `0.2008`).
 - Zero of `30` audited 2018-19 outside-footprint FCBK detections were real kilns, so the higher 2018-19 raw FCBK count
   (`6,972` vs `3,904`) reflects false alarms rather than FCBK-to-zigzag conversion.
+- Three 2018-19 tiles (`45RYK`, `46QCJ`, `46QDJ`) contained duplicate satellite overpasses (`PB 02.12` + `PB 05.00`)
+  before `dedupe_overpasses()` was added to `src/season.py`.
 
 ---
 
@@ -342,8 +416,8 @@ National estimators: `16,323` raw detections; **`5,416`** audit-adjusted (`4,048
 | `src/evaluate.py` | Select validation max-F1 threshold (`0.328`) and evaluate test & Bangladesh-only test splits |
 | `src/season.py` | Build Sentinel-2 L2A dry-season median composites (`composite`) and run tiled YOLO11s-OBB inference (`detect`) |
 | `src/postprocess.py`, `src/pilot_check.py` | Edge filtering, `40 m` UTM 46N deduplication, adm0 clipping, and SentinelKilnDB spatial validation |
-| `src/audit_sheet.py`, `src/audit_summary.py`, `src/audit_crosscheck.py` | Generate blind 6× audit contact sheets, compute Kish-Wilson precision intervals, and cross-check SKDB overlap |
-| `src/release_table.py` | Build release Parquet detections, `MIN_CELL = 5` post-stratified weights, validation threshold curves, and upazila CSVs |
+| `src/audit_sheet.py`, `src/audit_summary.py`, `src/audit_crosscheck.py` | Generate blind 6× audit contact sheets, compute Kish-Wilson & FPC precision intervals, and cross-check SKDB overlap |
+| `src/release_table.py`, `src/census_diagnostics.py` | Build release Parquets/upazila CSVs and compute Cochran post-stratified SEs, inter-season tests, spatial concentration, and calibration |
 | `data/detections_<season>.parquet` | All cleaned detections `>= 0.328` inside Bangladesh (**not a verified kiln list**; filter by `in_skdb_footprint`, `skdb_match_id`, or higher `score`, and exclude `CFCBK`) |
 | [data/upazila_kilns.csv](data/upazila_kilns.csv) | 507 upazilas × 2 seasons (`1,014` rows): raw counts by class, `kilns_adjusted`, and density per 100 km² |
 | `data/audit_<season>.csv`, `data/audit_cells_<season>.json` | 150-chip visual audit labels and post-stratification cell statistics per season |
@@ -367,9 +441,10 @@ pip install -e ".[dev]"
 # Run all local verification gates (py_compile, ruff, pytest unit + data-integrity tests, CLI smoke, link & leak scan)
 bash scripts/verify.sh
 
-# Recompute the headline 2024-25 and 2018-19 audit summaries directly from committed data
+# Recompute the headline 2024-25 and 2018-19 audit summaries and full statistical/spatial diagnostics
 python3 src/audit_summary.py data/audit_2024-25.csv data/detections_2024-25.parquet
 python3 src/audit_summary.py data/audit_2018-19.csv data/detections_2018-19.parquet
+python3 src/census_diagnostics.py --data-dir data
 ```
 
 ### 2. Full Pipeline CLI (Custom Paths Supported)

@@ -49,10 +49,26 @@ def test_summarise_stratified_and_empty_detections():
     assert out["adjusted_count"] == 50
     assert out["per_type"]["FCBK"]["precision_if_unsure_are_kilns"] == 1.0
 
-    # Must not raise ZeroDivisionError on empty detections
+    # Must not raise ZeroDivisionError on empty detections and must return None precision
     empty_out = audit_summary.summarise(audit, pd.DataFrame(columns=["type"]))
     assert empty_out["detections"] == 0
     assert empty_out["adjusted_count"] == 0
+    assert empty_out["national_precision"] is None
+    assert empty_out["national_wilson95_kish"] == [None, None]
+
+    # Invalid audit labels must raise ValueError rather than silently folding into not_kiln
+    bad_audit = audit.copy()
+    bad_audit.loc[0, "label"] = "maybe"
+    with pytest.raises(ValueError, match="audit labels"):
+        audit_summary.summarise(bad_audit, kilns)
+
+    # Out-of-range wilson inputs must raise ValueError
+    with pytest.raises(ValueError):
+        audit_summary.wilson(-1, 10)
+    with pytest.raises(ValueError):
+        audit_summary.wilson(11, 10)
+    with pytest.raises(ValueError):
+        audit_summary.wilson(1, -5)
 
 
 def test_apply_audit_weights_and_min_cell_fallback():
@@ -89,6 +105,19 @@ def test_apply_audit_weights_and_min_cell_fallback():
     assert weighted.loc[11, "audit_weight"] == pytest.approx(1.0 / 6.0)
     expected_total = 6 * 0.8 + 5 * 0.2 + 1.0 / 6.0
     assert cells["post_stratified_total"] == round(expected_total, 1)
+
+    # Non-contiguous index on detections must still align audit labels positionally (regression test)
+    dets_reindexed = dets.copy()
+    dets_reindexed.index = np.arange(100, 100 + len(dets))
+    w_reindexed, _ = release_table.apply_audit_weights(dets_reindexed, au, min_cell=5)
+    assert w_reindexed.loc[100, "audit_item"] == 1
+    assert w_reindexed.loc[100, "audit_label"] == "kiln"
+    assert w_reindexed.loc[111, "audit_item"] == 11
+
+    # Duplicate audit items matching the same detection must raise ValueError
+    dup_au = pd.concat([au.iloc[[0]], au.iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate audit items"):
+        release_table.apply_audit_weights(dets, dup_au)
 
     # Mismatched coordinate must raise ValueError (not assert)
     bad_au = au.copy()
@@ -137,6 +166,25 @@ def test_aggregate_upazilas_preserves_zero_detection_polygons():
     assert out.loc["BD02", "detections"] == 0
     assert out.loc["BD02", "kilns_adjusted"] == 0.0
 
+    # Zero-area polygon must produce NaN density (never inf)
+    adm3_zero = adm3.copy()
+    adm3_zero.loc[0, "area_sqkm"] = 0.0
+    out_zero = release_table.aggregate_upazilas(k, adm3_zero, "2024-25").set_index("adm3_pcode")
+    assert pd.isna(out_zero.loc["BD01", "kilns_adjusted_per_100km2"])
+
+    # Unaudited detections (all-NaN audit_weight) must yield NaN kilns_adjusted, not 0.0
+    k_no_audit = k.copy()
+    k_no_audit["audit_weight"] = np.nan
+    out_na = release_table.aggregate_upazilas(k_no_audit, adm3, "2024-25").set_index("adm3_pcode")
+    assert out_na.loc["BD01", "detections"] == 2
+    assert pd.isna(out_na.loc["BD01", "kilns_adjusted"])
+
+    # Empty detections table must return zero counts cleanly
+    k_empty = k.iloc[0:0].copy()
+    out_empty = release_table.aggregate_upazilas(k_empty, adm3, "2024-25").set_index("adm3_pcode")
+    assert (out_empty["detections"] == 0).all()
+    assert (out_empty["kilns_adjusted"] == 0.0).all()
+
 
 def test_evaluate_at_extracts_nearest_threshold():
     fake_box = SimpleNamespace(
@@ -160,6 +208,7 @@ def test_evaluate_at_extracts_nearest_threshold():
         "audit_crosscheck",
         "audit_sheet",
         "audit_summary",
+        "census_diagnostics",
         "count_labels",
         "evaluate",
         "geo_split",

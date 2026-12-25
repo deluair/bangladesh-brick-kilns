@@ -38,9 +38,15 @@ def generate_sheets(
     import rasterio
     from PIL import Image, ImageDraw
 
+    if n_per <= 0:
+        raise ValueError(f"n_per must be positive, got {n_per}")
+    if nodet < 0:
+        raise ValueError(f"nodet must be non-negative, got {nodet}")
     adm0 = gpd.read_file(adm0_path).to_crs(4326).union_all()
     raw = pd.read_parquet(raw_path)
     k = kiln_list(raw, adm0, thr)
+    if k.empty:
+        raise ValueError("no detections found above threshold inside adm0")
     rng = np.random.default_rng(seed)
     parts = [g.iloc[rng.permutation(len(g))[:n_per]] for _, g in k.groupby("type")]
     s = pd.concat(parts)
@@ -49,9 +55,18 @@ def generate_sheets(
     if nodet:
         rows = []
         tiles = sorted(raw.tile.unique())
+        if not tiles:
+            raise ValueError("cannot sample nodet windows: no tiles found in raw detections")
         hi = raw[raw.score >= thr]
         transformers = {}
+        max_attempts = max(nodet * 200, 1000)
+        attempts = 0
         while len(rows) < nodet:
+            attempts += 1
+            if attempts > max_attempts:
+                raise RuntimeError(
+                    f"sampled only {len(rows)}/{nodet} no-detection windows after {max_attempts} attempts"
+                )
             t = tiles[rng.integers(len(tiles))]
             with rasterio.open(f"{work}/comp_{season}/{t}.tif") as src:
                 r0, c0 = rng.integers(64, src.height - 64), rng.integers(64, src.width - 64)

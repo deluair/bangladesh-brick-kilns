@@ -12,24 +12,38 @@ import numpy as np
 import pandas as pd
 
 Z = 1.959964
+VALID_LABELS = frozenset({"kiln", "not_kiln", "unsure"})
 
 
 def wilson(k, n):
+    if not (np.isfinite(k) and np.isfinite(n)):
+        raise ValueError("wilson inputs k and n must be finite")
+    if n < 0:
+        raise ValueError(f"n must be non-negative, got {n}")
     if n == 0:
         return (float("nan"),) * 2
-    p = k / n
+    if k < -1e-12 or k > n + 1e-12:
+        raise ValueError(f"k must lie in [0, n], got k={k}, n={n}")
+    p = float(np.clip(k / n, 0.0, 1.0))
     d = 1 + Z**2 / n
     c = (p + Z**2 / (2 * n)) / d
-    h = Z * np.sqrt(p * (1 - p) / n + Z**2 / (4 * n**2)) / d
-    return (float(c - h), float(c + h))
+    h = Z * np.sqrt(max(0.0, p * (1 - p) / n + Z**2 / (4 * n**2))) / d
+    return (float(max(0.0, c - h)), float(min(1.0, c + h)))
 
 
 def summarise(audit, kilns):
+    if not audit.empty:
+        labels = set(audit["label"].dropna().unique())
+        if audit["label"].isna().any() or not labels.issubset(VALID_LABELS):
+            invalid = sorted(labels - VALID_LABELS)
+            raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
     share = kilns["type"].value_counts()
     total_dets = int(share.sum())
     out = {"per_type": {}, "sample_size": len(audit)}
-    est, var = 0.0, 0.0
+    est, var, var_fpc = 0.0, 0.0, 0.0
+    audited_types = set()
     for t, g in audit.groupby("type"):
+        audited_types.add(t)
         n = len(g)
         k = int((g.label == "kiln").sum())
         u = int((g.label == "unsure").sum())
@@ -39,6 +53,9 @@ def summarise(audit, kilns):
         w = det_t / total_dets if total_dets > 0 else 0.0
         est += w * p
         var += w**2 * p * (1 - p) / n
+        if det_t > 0 and n > 1:
+            fpc = max(0.0, (det_t - n) / det_t)
+            var_fpc += (det_t**2) * fpc * p * (1 - p) / (n - 1)
         out["per_type"][t] = {
             "sampled": n,
             "kiln": k,
@@ -50,13 +67,28 @@ def summarise(audit, kilns):
             "detections": det_t,
             "adjusted_count": round(det_t * p),
         }
-    n_eff = est * (1 - est) / var if var > 0 else len(audit)
+    unaudited = {str(t): int(c) for t, c in share.items() if t not in audited_types}
+    out["unaudited_detection_types"] = unaudited
+    if total_dets == 0 or len(audit) == 0:
+        out["national_precision"] = None
+        out["national_wilson95_kish"] = [None, None]
+        out["n_effective"] = 0.0
+        out["detections"] = len(kilns)
+        out["adjusted_count"] = 0
+        out["adjusted_count_exact"] = 0.0
+        out["adjusted_count_wilson95_kish"] = [0, 0]
+        out["stratified_se_fpc"] = 0.0
+        return out
+    n_eff = est * (1 - est) / var if var > 0 else float(len(audit))
     lo, hi = wilson(est * n_eff, n_eff)
     out["national_precision"] = round(est, 3)
     out["national_wilson95_kish"] = [round(lo, 3), round(hi, 3)]
     out["n_effective"] = round(float(n_eff), 1)
     out["detections"] = len(kilns)
     out["adjusted_count"] = sum(v["adjusted_count"] for v in out["per_type"].values())
+    out["adjusted_count_exact"] = round(total_dets * est, 2)
+    out["adjusted_count_wilson95_kish"] = [round(total_dets * lo), round(total_dets * hi)]
+    out["stratified_se_fpc"] = round(float(np.sqrt(var_fpc)), 2)
     return out
 
 

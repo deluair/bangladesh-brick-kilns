@@ -38,7 +38,11 @@ def kiln_list(raw, adm0, thr):
     d = d[d.score >= thr]
     g = gpd.GeoDataFrame(d, geometry=gpd.points_from_xy(d.lon, d.lat), crs=4326)
     g = g[g.within(adm0)].copy()
-    g["type"] = g.cls.map(dict(enumerate(CLASSES)))
+    cls_map = dict(enumerate(CLASSES))
+    if not g.empty and not g.cls.isin(cls_map).all():
+        bad = sorted(set(g.cls.unique()) - set(cls_map))
+        raise ValueError(f"unexpected class ids in detections: {bad}")
+    g["type"] = g.cls.map(cls_map)
     return g
 
 
@@ -102,7 +106,15 @@ def validate(kilns, labels, areas, blocks):
             continue
         lbl = labels[(labels.split == s) & labels.within(area)]
         det = kilns[kilns.within(area)]
-        if len(lbl) == 0 or len(det) == 0:
+        if len(lbl) == 0:
+            continue
+        if len(det) == 0:
+            r = {"labelled_kilns": len(lbl), "detections": 0, "recall": 0.0, "precision": None}
+            for t in CLASSES:
+                if (lbl["type"] == t).any():
+                    r[f"recall_{t}"] = 0.0
+                    r[f"type_agreement_{t}"] = None
+            out[s] = r
             continue
         dl, il = cKDTree(_to_utm(det)).query(_to_utm(lbl))
         hit = dl <= MATCH_M

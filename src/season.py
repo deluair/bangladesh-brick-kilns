@@ -49,12 +49,24 @@ def bd_polygon(adm0_path):
     return gpd.read_file(adm0_path).to_crs(4326).union_all()
 
 
-def _processing_baseline(item):
-    raw = item.properties.get("s2:processing_baseline")
+def _parse_baseline(raw):
     try:
-        return float(raw) if raw is not None else 0.0
+        val = float(raw) if raw is not None else 0.0
     except (TypeError, ValueError):
         return 0.0
+    return val if np.isfinite(val) else 0.0
+
+
+def _processing_baseline(item):
+    return _parse_baseline(item.properties.get("s2:processing_baseline"))
+
+
+def _finite_pct(raw, default=100.0):
+    try:
+        val = float(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        return default
+    return val if np.isfinite(val) else default
 
 
 def _overpass_key(item):
@@ -66,7 +78,7 @@ def _overpass_key(item):
     """
     tile = item.properties.get("s2:mgrs_tile") or ""
     raw_dt = item.properties.get("datetime")
-    dt = str(raw_dt)[:19] if raw_dt else ""
+    dt = re.sub(r"[-:]", "", str(raw_dt)[:19]) if raw_dt else ""
     if not dt:
         parts = str(item.id).split("_")
         dt = parts[2] if len(parts) >= 3 else str(item.id)
@@ -78,10 +90,8 @@ def dedupe_overpasses(items):
     best = {}
     for it in items:
         key = _overpass_key(it)
-        nodata = it.properties.get("s2:nodata_pixel_percentage")
-        nodata = float(nodata) if nodata is not None else 100.0
-        cloud = it.properties.get("eo:cloud_cover")
-        cloud = float(cloud) if cloud is not None else 100.0
+        nodata = _finite_pct(it.properties.get("s2:nodata_pixel_percentage"), default=100.0)
+        cloud = _finite_pct(it.properties.get("eo:cloud_cover"), default=100.0)
         rank = (-_processing_baseline(it), nodata > 40.0, cloud, str(it.id))
         if key not in best or rank < best[key][0]:
             best[key] = (rank, it)
@@ -106,8 +116,8 @@ def select_scenes(season, bd):
         unique_its = dedupe_overpasses(its)
         unique_its.sort(
             key=lambda i: (
-                (i.properties.get("s2:nodata_pixel_percentage") or 0) > 40,
-                i.properties.get("eo:cloud_cover") if i.properties.get("eo:cloud_cover") is not None else 100.0,
+                _finite_pct(i.properties.get("s2:nodata_pixel_percentage"), default=100.0) > 40.0,
+                _finite_pct(i.properties.get("eo:cloud_cover"), default=100.0),
                 -_processing_baseline(i),
                 str(i.id),
             )
@@ -153,16 +163,25 @@ def median_composite_band(arrays, baselines, use_mask):
     n = len(arrays)
     if n == 0:
         raise ValueError("median_composite_band requires at least one scene array")
-    if len(baselines) != n or use_mask.shape[0] != n:
-        raise ValueError("arrays, baselines, and use_mask must share the same scene count")
-    height, width = arrays[0].shape
-    cnt = np.asarray(use_mask, dtype=bool).sum(axis=0)
+    mask = np.asarray(use_mask, dtype=bool)
+    first = np.asarray(arrays[0])
+    if first.ndim != 2:
+        raise ValueError(f"scene arrays must be 2D (H, W), got shape {first.shape}")
+    height, width = first.shape
+    if len(baselines) != n or mask.shape != (n, height, width):
+        raise ValueError("arrays, baselines, and use_mask must share the same scene count and 2D shape")
+    cnt = mask.sum(axis=0)
     stack = np.empty((n, height, width), np.uint16)
     for k, (arr, pb) in enumerate(zip(arrays, baselines)):
-        a = np.asarray(arr, dtype=np.int32)
-        if float(pb or 0.0) >= 4.0:
+        raw_arr = np.asarray(arr)
+        if raw_arr.shape != (height, width):
+            raise ValueError(f"scene array {k} shape {raw_arr.shape} does not match {(height, width)}")
+        if np.issubdtype(raw_arr.dtype, np.floating) and not np.isfinite(raw_arr[mask[k]]).all():
+            raise ValueError(f"scene array {k} contains non-finite values in valid pixels")
+        a = np.where(mask[k], raw_arr, 0).astype(np.int32)
+        if _parse_baseline(pb) >= 4.0:
             a = a - 1000  # PB 04.00+ adds a +1000 DN offset
-        stack[k] = np.where(use_mask[k], np.clip(a, 1, 65534), 65535)
+        stack[k] = np.where(mask[k], np.clip(a, 1, 65534), 65535)
     stack.sort(axis=0)
     lo = np.take_along_axis(stack, np.clip((cnt - 1) // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
     hi = np.take_along_axis(stack, np.clip(cnt // 2, 0, n - 1)[None], 0)[0].astype(np.uint32)
@@ -281,8 +300,14 @@ def dedupe(df, radius_m=40.0):
     score = np.asarray(df.score.values, dtype=np.float64)
     if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.isfinite(score).all()):
         raise ValueError("dedupe requires finite lon, lat, and score values")
+    if not ((lon >= -180.0).all() and (lon <= 180.0).all() and (lat >= -90.0).all() and (lat <= 90.0).all()):
+        raise ValueError("dedupe requires valid WGS84 lon in [-180, 180] and lat in [-90, 90]")
     t = Transformer.from_crs(4326, 32646, always_xy=True)
     x, y = t.transform(lon, lat)
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise ValueError("UTM 46N projection produced non-finite coordinates")
     order = np.argsort(-score, kind="mergesort")
     xy = np.c_[x, y][order]
     tree = cKDTree(xy)

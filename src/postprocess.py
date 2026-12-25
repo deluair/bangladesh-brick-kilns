@@ -19,7 +19,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from geo_split import BLOCK, CLASSES, PX, assign, chip_table
+from geo_split import BLOCK, CLASSES, PX, assign, chip_table, parse_chip_stem
 from season import dedupe
 
 EDGE_PX = 8
@@ -33,6 +33,8 @@ def _to_utm(gdf):
 
 
 def kiln_list(raw, adm0, thr):
+    if not (np.isfinite(thr) and 0.0 <= thr <= 1.0):
+        raise ValueError(f"threshold must be finite and in [0, 1], got {thr!r}")
     d = raw[raw.edge_px >= EDGE_PX]
     d = dedupe(d, DEDUPE_M)
     d = d[d.score >= thr]
@@ -51,7 +53,7 @@ def label_kilns(skdb_root, adm0):
     rows = []
     for split in ["train", "val", "test"]:
         for f in sorted(glob.glob(f"{skdb_root}/{split}/dota_labels/*.txt")):
-            lat_c, lon_c = map(float, os.path.basename(f)[:-4].split("_"))
+            lat_c, lon_c = parse_chip_stem(os.path.basename(f)[:-4])
             with open(f) as fh:
                 for ln in fh:
                     p = ln.split()
@@ -59,9 +61,19 @@ def label_kilns(skdb_root, adm0):
                         continue
                     xs = np.array(p[0:8:2], float)
                     ys = np.array(p[1:8:2], float)
+                    if not (np.isfinite(xs).all() and np.isfinite(ys).all()):
+                        raise ValueError(f"non-finite DOTA polygon coordinates in {f}")
                     rows.append((p[8], lon_c + (xs.mean() - 64) * PX, lat_c - (ys.mean() - 64) * PX))
     if not rows:
-        return gpd.GeoDataFrame(columns=["type", "lon", "lat", "geometry"], geometry="geometry", crs=4326)
+        return gpd.GeoDataFrame(
+            {
+                "type": pd.Series(dtype=object),
+                "lon": pd.Series(dtype="float64"),
+                "lat": pd.Series(dtype="float64"),
+            },
+            geometry=gpd.GeoSeries([], crs=4326),
+            crs=4326,
+        )
     b = pd.DataFrame(rows, columns=["type", "lon", "lat"])
     g = gpd.GeoDataFrame(b, geometry=gpd.points_from_xy(b.lon, b.lat), crs=4326).to_crs(32646)
     xy = np.c_[g.geometry.x, g.geometry.y]

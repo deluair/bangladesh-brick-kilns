@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 
+from audit_summary import VALID_LABELS
 from postprocess import MATCH_M, label_kilns, split_areas
 
 
@@ -23,6 +24,11 @@ def _to_utm(gdf):
 
 def crosscheck(audit_df, adm0_path, skdb_root, detections_path=None):
     """Cross-check audit table against SentinelKilnDB footprints and labelled kilns."""
+    if not audit_df.empty:
+        labels_found = set(audit_df["label"].dropna().unique())
+        if audit_df["label"].isna().any() or not labels_found.issubset(VALID_LABELS):
+            invalid = sorted(labels_found - VALID_LABELS)
+            raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
     adm0 = gpd.read_file(adm0_path).to_crs(4326).union_all()
     labels = label_kilns(skdb_root, adm0)
     areas, _ = split_areas(skdb_root, adm0)
@@ -42,10 +48,8 @@ def crosscheck(audit_df, adm0_path, skdb_root, detections_path=None):
     post_strat = None
     in_footprint_total = None
     if detections_path:
-        if detections_path.endswith(".geoparquet"):
-            k = gpd.read_parquet(detections_path)
-        else:
-            k = pd.read_parquet(detections_path)
+        det_str = str(detections_path)
+        k = gpd.read_parquet(det_str) if det_str.endswith(".geoparquet") else pd.read_parquet(det_str)
         k = gpd.GeoDataFrame(k, geometry=gpd.points_from_xy(k.lon, k.lat), crs=4326)
         k["in_skdb_footprint"] = k.within(cover)
         n_det = k.groupby(["type", "in_skdb_footprint"]).size()

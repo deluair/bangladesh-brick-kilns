@@ -42,11 +42,15 @@ def _validate_labels(series):
 def stratified_fpc_inference(audit_df, detections_df):
     """Exact Cochran (1977) FPC stratified variance and Satterthwaite Student-t 95% CI."""
     if not audit_df.empty:
+        if audit_df["type"].isna().any():
+            raise ValueError("audit table contains missing 'type' values")
         _validate_labels(audit_df["label"])
+    if not detections_df.empty and detections_df["type"].isna().any():
+        raise ValueError("detections table contains missing 'type' values")
     base = summarise(audit_df, detections_df)
     share = detections_df["type"].value_counts()
     total_dets = int(share.sum())
-    if total_dets == 0 or audit_df.empty:
+    if total_dets == 0 or audit_df.empty or base["national_precision"] is None:
         return {
             "estimator": "type_stratified",
             "detections": total_dets,
@@ -54,6 +58,7 @@ def stratified_fpc_inference(audit_df, detections_df):
             "total_rounded": 0,
             "precision_exact": None,
             "se_fpc": 0.0,
+            "variance_fpc": 0.0,
             "satterthwaite_df": None,
             "ci95_normal": [0.0, 0.0],
             "ci95_t": [0.0, 0.0],
@@ -128,6 +133,11 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
     if min_cell < 1:
         raise ValueError(f"min_cell must be >= 1, got {min_cell}")
     total_dets = len(detections_df)
+    if total_dets > 0:
+        if detections_df["type"].isna().any():
+            raise ValueError("detections table contains missing 'type' values")
+        if detections_df["in_skdb_footprint"].isna().any():
+            raise ValueError("detections table contains missing 'in_skdb_footprint' values")
     audited = detections_df[detections_df["audit_item"].notna()].copy()
     if total_dets == 0 or audited.empty:
         return {
@@ -137,8 +147,13 @@ def post_stratified_inference(detections_df, min_cell=MIN_CELL):
             "audited": len(audited),
             "total_exact": 0.0,
             "total_from_4dp_weights": 0.0,
+            "weight_rounding_delta": 0.0,
             "se_conditional_fpc": 0.0,
             "se_unconditional_cochran": 0.0,
+            "variance_conditional_fpc": 0.0,
+            "variance_proportional_fpc": 0.0,
+            "variance_random_cell_penalty": 0.0,
+            "variance_unconditional_cochran": 0.0,
             "ci95_conditional_normal": [0.0, 0.0],
             "ci95_unconditional_normal": [0.0, 0.0],
             "per_type": {},
@@ -279,6 +294,10 @@ def two_season_difference_test(inf_new, inf_old):
     diff = float(inf_new["total_exact"] - inf_old["total_exact"])
     v_new = float(inf_new.get("variance_fpc", inf_new["se_fpc"] ** 2))
     v_old = float(inf_old.get("variance_fpc", inf_old["se_fpc"] ** 2))
+    if not (np.isfinite(diff) and np.isfinite(v_new) and np.isfinite(v_old)):
+        raise ValueError("two_season_difference_test requires finite totals and variances")
+    if v_new < 0.0 or v_old < 0.0:
+        raise ValueError(f"variances must be non-negative, got v_new={v_new}, v_old={v_old}")
     v_sum = v_new + v_old
     se_diff = float(np.sqrt(v_sum))
     if se_diff == 0.0:
@@ -293,15 +312,19 @@ def two_season_difference_test(inf_new, inf_old):
             "reject_at_05": diff != 0.0,
         }
     z_stat = diff / se_diff
-    p_norm = float(2.0 * (1.0 - norm.cdf(abs(z_stat))))
+    p_norm = float(2.0 * norm.sf(abs(z_stat)))
     df_new = inf_new.get("satterthwaite_df")
     df_old = inf_old.get("satterthwaite_df")
-    if df_new and df_old and (v_new > 0 or v_old > 0):
-        denom = (v_new**2 / df_new if v_new > 0 else 0.0) + (v_old**2 / df_old if v_old > 0 else 0.0)
-        welch_df = float((v_sum**2) / denom) if denom > 0 else None
+    has_df_new = v_new == 0.0 or (df_new is not None and np.isfinite(df_new) and df_new > 0.0)
+    has_df_old = v_old == 0.0 or (df_old is not None and np.isfinite(df_old) and df_old > 0.0)
+    if has_df_new and has_df_old and (v_new > 0.0 or v_old > 0.0):
+        denom = (v_new**2 / float(df_new) if v_new > 0.0 else 0.0) + (
+            v_old**2 / float(df_old) if v_old > 0.0 else 0.0
+        )
+        welch_df = float((v_sum**2) / denom) if denom > 0.0 else None
     else:
         welch_df = None
-    p_t = float(2.0 * (1.0 - student_t.cdf(abs(z_stat), df=welch_df))) if welch_df else p_norm
+    p_t = float(2.0 * student_t.sf(abs(z_stat), df=welch_df)) if welch_df else p_norm
     return {
         "delta": round(diff, 2),
         "se_diff": round(se_diff, 2),
@@ -342,12 +365,23 @@ def spatial_concentration(upazila_df, season=None):
             "total_area_sqkm": 0.0,
             "total_detections": 0,
             "total_kilns_adjusted": 0.0,
+            "national_density_per_100km2": None,
             "gini": 0.0,
             "hhi": 0.0,
             "effective_upazilas": 0.0,
             "top10_share": 0.0,
             "top50_share": 0.0,
             "zero_detection_upazilas": 0,
+            "greater_dhaka_7_district_belt": {
+                "districts": sorted(GREATER_DHAKA_DISTRICTS),
+                "kilns_adjusted": 0.0,
+                "kiln_share": 0.0,
+                "area_sqkm": 0.0,
+                "area_share": 0.0,
+                "location_quotient": None,
+                "density_per_100km2": None,
+            },
+            "divisions": {},
         }
     vals = df["kilns_adjusted"].to_numpy(dtype=np.float64)
     total_kilns = float(vals.sum())
@@ -367,7 +401,7 @@ def spatial_concentration(upazila_df, season=None):
     belt_area = float(belt["area_sqkm"].sum())
     belt_kiln_share = (belt_kilns / total_kilns) if total_kilns > 0 else 0.0
     belt_area_share = (belt_area / total_area) if total_area > 0 else 0.0
-    belt_lq = (belt_kiln_share / belt_area_share) if belt_area_share > 0 else None
+    belt_lq = (belt_kiln_share / belt_area_share) if (total_kilns > 0 and belt_area_share > 0) else None
 
     div_grp = (
         df.groupby("adm1_name")
@@ -419,15 +453,40 @@ def spatial_concentration(upazila_df, season=None):
 
 def score_calibration(detections_df):
     """Audited precision across detector score quartiles (raw and HT design-weighted), Brier score, and separation."""
+    if not detections_df.empty:
+        if detections_df["type"].isna().any():
+            raise ValueError("detections table contains missing 'type' values")
+        if detections_df["in_skdb_footprint"].isna().any():
+            raise ValueError("detections table contains missing 'in_skdb_footprint' values")
+    med_in = (
+        detections_df.loc[detections_df["in_skdb_footprint"], "score"].median()
+        if not detections_df.empty
+        else np.nan
+    )
+    med_out = (
+        detections_df.loc[~detections_df["in_skdb_footprint"], "score"].median()
+        if not detections_df.empty
+        else np.nan
+    )
     au = detections_df[detections_df["audit_item"].notna()].copy()
     if au.empty:
-        return {"audited": 0, "brier_score": None, "brier_score_ht": None, "quartiles": []}
+        return {
+            "audited": 0,
+            "brier_score": None,
+            "brier_score_ht": None,
+            "median_score_inside_footprint": round(float(med_in), 4) if pd.notna(med_in) else None,
+            "median_score_outside_footprint": round(float(med_out), 4) if pd.notna(med_out) else None,
+            "quartiles": [],
+        }
     _validate_labels(au["audit_label"])
+    scores = au["score"].to_numpy(dtype=np.float64)
+    if not np.isfinite(scores).all() or (scores < 0.0).any() or (scores > 1.0).any():
+        raise ValueError("audited detection scores must be finite values in [0, 1]")
     au["ok"] = (au["audit_label"] == "kiln").astype(float)
     pop_counts = detections_df["type"].value_counts()
     aud_counts = au["type"].value_counts()
     au["ht_w"] = au["type"].map(lambda t: float(pop_counts.get(t, 0)) / float(aud_counts[t]))
-    sq_err = (au["score"].to_numpy(dtype=np.float64) - au["ok"].to_numpy(dtype=np.float64)) ** 2
+    sq_err = (scores - au["ok"].to_numpy(dtype=np.float64)) ** 2
     brier = float(np.mean(sq_err))
     w_arr = au["ht_w"].to_numpy(dtype=np.float64)
     brier_ht = float(np.average(sq_err, weights=w_arr)) if w_arr.sum() > 0 else None
@@ -435,6 +494,8 @@ def score_calibration(detections_df):
     if au["score"].nunique() >= 4:
         au["q"] = pd.qcut(au["score"], 4, duplicates="drop")
         for interval, grp in au.groupby("q", observed=False):
+            if grp.empty:
+                continue
             gw = grp["ht_w"].to_numpy(dtype=np.float64)
             p_ht = float(np.average(grp["ok"].to_numpy(dtype=np.float64), weights=gw)) if gw.sum() > 0 else None
             quartiles.append(
@@ -447,8 +508,6 @@ def score_calibration(detections_df):
                     "precision_ht": round(p_ht, 3) if p_ht is not None else None,
                 }
             )
-    med_in = detections_df.loc[detections_df["in_skdb_footprint"], "score"].median()
-    med_out = detections_df.loc[~detections_df["in_skdb_footprint"], "score"].median()
     return {
         "audited": len(au),
         "brier_score": round(brier, 4),

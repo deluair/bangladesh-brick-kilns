@@ -66,11 +66,17 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
     if au["label"].isna().any() or not labels.issubset(VALID_LABELS):
         invalid = sorted(labels - VALID_LABELS)
         raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
-    dd, ii = cKDTree(np.c_[k.lon.values, k.lat.values]).query(np.c_[au.lon.values, au.lat.values])
+    k_coords = np.c_[k.lon.to_numpy(dtype=np.float64), k.lat.to_numpy(dtype=np.float64)]
+    au_coords = np.c_[au.lon.to_numpy(dtype=np.float64), au.lat.to_numpy(dtype=np.float64)]
+    if not (np.isfinite(k_coords).all() and np.isfinite(au_coords).all()):
+        raise ValueError("detection and audit coordinates must be finite")
+    dd, ii = cKDTree(k_coords).query(au_coords)
     if not (dd < 1e-7).all():
         raise ValueError("audit items must be detections from this file")
     if len(np.unique(ii)) != len(ii):
         raise ValueError("duplicate audit items matched the same detection")
+    if not (au["type"].values == k["type"].values[ii]).all():
+        raise ValueError("audit item types do not match matched detections")
     matched_idx = k.index[ii]
     k.loc[matched_idx, "audit_item"] = au.item.values
     k.loc[matched_idx, "audit_label"] = au.label.values
@@ -102,6 +108,8 @@ def apply_audit_weights(k, au, min_cell=MIN_CELL):
 
 def aggregate_upazilas(k, adm3, season):
     """Spatially join detections to adm3 upazila polygons and compute raw & adjusted counts."""
+    if adm3["adm3_pcode"].duplicated().any():
+        raise ValueError("adm3 contains duplicate adm3_pcode entries")
     base = adm3[["adm1_name", "adm2_name", "adm3_name", "adm3_pcode", "area_sqkm"]].set_index("adm3_pcode")
     if k.empty:
         u = base.copy()
@@ -113,6 +121,8 @@ def aggregate_upazilas(k, adm3, season):
         u["kilns_adjusted_per_100km2"] = (u["kilns_adjusted"] / safe_area * 100).round(2)
         u.insert(0, "season", season)
         return u.reset_index().rename(columns={"CFCBK": "det_cfcbk", "FCBK": "det_fcbk", "Zigzag": "det_zigzag"})
+    if k.crs is not None and adm3.crs is not None and k.crs != adm3.crs:
+        k = k.to_crs(adm3.crs)
     j = gpd.sjoin(
         k[["type", "audit_weight", "geometry"]],
         adm3[["adm3_pcode", "geometry"]],
@@ -155,10 +165,16 @@ def main(argv=None):
     areas, blocks = split_areas(a.skdb, adm0)
     cover = areas["train"].union(areas["val"]).union(areas["test"])
 
+    if not (np.isfinite(a.thr) and 0.0 <= a.thr <= 1.0):
+        raise ValueError(f"threshold must be finite and in [0, 1], got {a.thr!r}")
     d0 = dedupe(raw[raw.edge_px >= EDGE_PX], DEDUPE_M)
     g0 = gpd.GeoDataFrame(d0, geometry=gpd.points_from_xy(d0.lon, d0.lat), crs=4326)
     g0 = g0[g0.within(adm0)].copy()
-    g0["type"] = g0.cls.map(dict(enumerate(CLASSES)))
+    cls_map = dict(enumerate(CLASSES))
+    if not g0.empty and not g0.cls.isin(cls_map).all():
+        bad = sorted(set(g0.cls.unique()) - set(cls_map))
+        raise ValueError(f"unexpected class ids in detections: {bad}")
+    g0["type"] = g0.cls.map(cls_map)
 
     # threshold sensitivity on the validation split only
     rows = []

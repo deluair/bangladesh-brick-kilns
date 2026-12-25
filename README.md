@@ -109,6 +109,13 @@ Official registries are infrequent and difficult to verify independently:
   [CO2 WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.CO2.PC.CE.AR5?date=2010:2026&format=json&per_page=1000),
   [Total GHG WDI API](https://api.worldbank.org/v2/country/BGD;VNM;IND;IDN;KHM;PAK;LKA/indicator/EN.GHG.ALL.PC.CE.AR5?date=2010:2026&format=json&per_page=1000)),
   clay brickfields directly compete for fertile floodplain topsoil and emit concentrated black carbon and PM2.5.
+- **Climate-mitigation fiscal context (MoF FY26–27 Climate Budget Report, checked `2026-12-25`).** Bangladesh's
+  FY 2026-27 climate-relevant allocation across 25 ministries rose **+25.57% YoY** to **BDT 51,746.16 cr** (`11.03%` of
+  the 25-ministry budget / `0.76%` of GDP), led by a **+69.66% YoY** surge in the Mitigation & Low-Carbon Development
+  pillar (**BDT 9,924.92 cr**, `19.18%` of climate spending), against NDC 3.0 (`2026–2035`) financing needs of
+  **USD 116.18B** on a `2022` base emissions inventory of **252.04 MtCO2eq**
+  ([MoF Climate Budget Report FY26–27 PDF](https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/axvjbnqprylg/b/V2Ministry/o/office-mof/2026/5/ac6146fa-82a5-4c46-9036-52503d62b9d7.pdf),
+  Tables 1, 2, 28).
 - **Dry-season optical window (BMD `2026-12-25`).** On `2026-12-25`, **51/51** Bangladesh Meteorological Department
   synoptic stations recorded `00 mm` 24-hour rain ([BMD 120h Forecast PDF](https://server6.bmd.gov.bd/file/2026/12/25/pdf/214365.pdf)),
   following `5.28 hrs/day` average sunshine during 15–21 Dec ([BMD Agromet PDF](https://server6.bmd.gov.bd/file/2026/12/22/pdf/214213.pdf)) —
@@ -495,6 +502,31 @@ python3 src/release_table.py --raw /path/to/work/raw_dets_2024-25.parquet --seas
 3. [notebooks/03_national_census.ipynb](notebooks/03_national_census.ipynb) — builds composites (~4 min/tile), runs
    detection (~20–30 min/season on A100), validates, builds release tables, and prints audit summaries. Total runtime for
    the v0.1.0 release: **3.16 A100 hours**.
+
+---
+
+## Citation
+
+If you use the census tables, statistical diagnostics, or reproducible pipeline from this repository, please cite both
+this release and the underlying SentinelKilnDB benchmark:
+
+```bibtex
+@software{hossen2026bangladesh_brick_kilns,
+  author       = {Hossen, Md Deluair},
+  title        = {Bangladesh Brick Kilns from Space, Season by Season},
+  version      = {0.1.0},
+  year         = {2026},
+  url          = {https://github.com/deluair/bangladesh-brick-kilns}
+}
+
+@inproceedings{mondal2025sentinelkilndb,
+  author    = {Mondal, Rishabh and Parab, Jeet and Kubadia, Heer and Dubey, Shataxi and Junagade, Suraj and Patel, Zeel B. and Batra, Nipun},
+  title     = {SentinelKilnDB: A Large-Scale Dataset and Benchmark for OBB Brick Kiln Detection in South Asia Using Satellite Imagery},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS), Datasets and Benchmarks Track},
+  year      = {2025},
+  url       = {https://openreview.net/forum?id=efGzsxVSEC}
+}
+```
 
 ---
 

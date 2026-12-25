@@ -17,15 +17,40 @@ def run(model, data, split):
     return m.box
 
 
-def at(box, thr):
-    if len(box.px) == 0:
+def select_threshold(box):
+    """Choose the confidence threshold maximising mean F1 over classes present."""
+    px = np.asarray(box.px, dtype=np.float64)
+    if px.size == 0:
         raise ValueError("evaluation box has empty threshold axis px")
-    if not (0.0 <= thr <= 1.0):
+    if not np.isfinite(px).all():
+        raise ValueError("evaluation box threshold axis px must be finite")
+    f1_curve = np.asarray(box.f1_curve, dtype=np.float64)
+    if f1_curve.ndim != 2 or f1_curve.shape[1] != px.size:
+        raise ValueError(f"f1_curve shape {f1_curve.shape} does not match px length {px.size}")
+    finite = np.isfinite(f1_curve)
+    counts = finite.sum(axis=0)
+    if not (counts > 0).any():
+        raise ValueError("validation f1_curve contains no finite values")
+    sums = np.where(finite, f1_curve, 0.0).sum(axis=0)
+    mean_f1 = np.where(counts > 0, sums / np.where(counts > 0, counts, 1), -np.inf)
+    return float(px[int(np.argmax(mean_f1))])
+
+
+def at(box, thr):
+    px = np.asarray(box.px, dtype=np.float64)
+    if px.size == 0:
+        raise ValueError("evaluation box has empty threshold axis px")
+    if not np.isfinite(px).all():
+        raise ValueError("evaluation box threshold axis px must be finite")
+    if not (np.isfinite(thr) and 0.0 <= thr <= 1.0):
         raise ValueError(f"threshold must lie in [0, 1], got {thr}")
-    i = int(np.argmin(np.abs(box.px - thr)))
+    i = int(np.argmin(np.abs(px - thr)))
     out = {"mAP50": round(float(box.map50), 4), "mAP50_95": round(float(box.map), 4), "per_type": {}}
     for j, c in enumerate(box.ap_class_index):
-        out["per_type"][NAMES[c]] = {
+        cid = int(c)
+        if not (0 <= cid < len(NAMES)):
+            raise ValueError(f"class index {cid} out of range for {NAMES}")
+        out["per_type"][NAMES[cid]] = {
             "precision": round(float(box.p_curve[j, i]), 4),
             "recall": round(float(box.r_curve[j, i]), 4),
             "AP50": round(float(box.ap50[j]), 4),
@@ -38,8 +63,7 @@ def evaluate_model(weights, ds_root="/content/ds", out_path="/content/out/metric
 
     model = YOLO(weights)
     val = run(model, f"{ds_root}/kilns.yaml", "val")
-    mean_f1 = np.nanmean(val.f1_curve, axis=0)
-    thr = float(val.px[int(np.argmax(mean_f1))])
+    thr = select_threshold(val)
     res = {"threshold_from_val": round(thr, 3), "val": at(val, thr)}
     res["test"] = at(run(model, f"{ds_root}/kilns.yaml", "test"), thr)
     res["test_bangladesh"] = at(run(model, f"{ds_root}/kilns_bd.yaml", "test"), thr)

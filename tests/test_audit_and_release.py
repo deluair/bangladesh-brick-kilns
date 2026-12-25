@@ -195,11 +195,112 @@ def test_evaluate_at_extracts_nearest_threshold():
         p_curve=np.array([[0.8, 0.932, 0.95], [0.6, 0.7215, 0.8], [0.6, 0.7088, 0.85]]),
         r_curve=np.array([[0.9, 0.6962, 0.5], [0.9, 0.7966, 0.6], [0.9, 0.7966, 0.6]]),
         ap50=np.array([0.8222, 0.7917, 0.8136]),
+        f1_curve=np.array([[0.84, 0.79, 0.65], [0.72, 0.76, 0.68], [0.72, 0.75, 0.70]]),
     )
     res = evaluate.at(fake_box, 0.328)
     assert res["mAP50"] == 0.8092
     assert res["per_type"]["FCBK"]["recall"] == 0.7966
     assert res["per_type"]["Zigzag"]["AP50"] == 0.8136
+    assert evaluate.select_threshold(fake_box) == pytest.approx(0.328)
+
+
+def test_summarise_adversarial_nan_types_disjoint_strata_and_kish_zero_var():
+    # Missing type in audit or detections must raise rather than silently dropping rows
+    au_nan = pd.DataFrame([{"type": "Zigzag", "label": "kiln"}, {"type": None, "label": "not_kiln"}])
+    dets_ok = pd.DataFrame({"type": ["Zigzag", "Zigzag"]})
+    with pytest.raises(ValueError, match="missing 'type'"):
+        audit_summary.summarise(au_nan, dets_ok)
+    with pytest.raises(ValueError, match="missing 'type'"):
+        audit_summary.summarise(
+            pd.DataFrame([{"type": "Zigzag", "label": "kiln"}]),
+            pd.DataFrame({"type": ["Zigzag", None]}),
+        )
+
+    # Disjoint audited vs detected strata (zero overlap) must return None precision, not 0.0 with bogus CI
+    au_zz = pd.DataFrame([{"type": "Zigzag", "label": "kiln"}, {"type": "Zigzag", "label": "not_kiln"}])
+    dets_fcbk = pd.DataFrame({"type": ["FCBK"] * 50})
+    disjoint = audit_summary.summarise(au_zz, dets_fcbk)
+    assert disjoint["unaudited_detection_types"] == {"FCBK": 50}
+    assert disjoint["national_precision"] is None
+    assert disjoint["national_wilson95_kish"] == [None, None]
+    assert disjoint["n_effective"] == 0.0
+    assert disjoint["adjusted_count_wilson95_kish"] == [0, 0]
+
+    # Zero-variance strata with unequal weights + irrelevant 0-weight audit stratum:
+    # Kish n_eff must be (sum w_h)^2 / sum(w_h^2 / n_h), NOT len(audit)
+    au_zero_var = pd.DataFrame(
+        [{"type": "Zigzag", "label": "kiln"}] * 50
+        + [{"type": "FCBK", "label": "kiln"}] * 50
+        + [{"type": "CFCBK", "label": "not_kiln"}] * 50  # 0 detections -> must not inflate n_eff
+    )
+    dets_unequal = pd.DataFrame({"type": ["Zigzag"] * 900 + ["FCBK"] * 100})
+    zv = audit_summary.summarise(au_zero_var, dets_unequal)
+    expected_neff = 1.0 / ((0.9**2) / 50 + (0.1**2) / 50)
+    assert zv["national_precision"] == 1.0
+    assert zv["n_effective"] == pytest.approx(round(expected_neff, 1))
+    assert zv["n_effective"] < 65.0  # strictly smaller than len(audit)=150
+
+
+def test_apply_audit_weights_type_mismatch_and_evaluate_adversarial():
+    dets = pd.DataFrame(
+        [
+            {"lon": 90.0, "lat": 23.5, "type": "Zigzag", "in_skdb_footprint": True},
+            {"lon": 90.1, "lat": 23.5, "type": "FCBK", "in_skdb_footprint": False},
+        ]
+    )
+    au_wrong_type = pd.DataFrame(
+        [{"item": 1, "lon": 90.0, "lat": 23.5, "type": "FCBK", "label": "kiln"}]
+    )
+    with pytest.raises(ValueError, match="types do not match"):
+        release_table.apply_audit_weights(dets, au_wrong_type)
+
+    # Duplicate adm3_pcode must raise ValueError
+    dup_adm3 = gpd.GeoDataFrame(
+        [
+            {"adm1_name": "Dhaka", "adm2_name": "Dhaka", "adm3_name": "A", "adm3_pcode": "BD01", "area_sqkm": 100.0},
+            {"adm1_name": "Dhaka", "adm2_name": "Dhaka", "adm3_name": "B", "adm3_pcode": "BD01", "area_sqkm": 100.0},
+        ],
+        geometry=[box(90.0, 23.0, 90.5, 23.5), box(90.5, 23.0, 91.0, 23.5)],
+        crs=4326,
+    )
+    k = gpd.GeoDataFrame(
+        [{"type": "Zigzag", "audit_weight": 0.5}],
+        geometry=gpd.points_from_xy([90.2], [23.2]),
+        crs=4326,
+    )
+    with pytest.raises(ValueError, match="duplicate adm3_pcode"):
+        release_table.aggregate_upazilas(k, dup_adm3, "2024-25")
+
+    # evaluate.select_threshold ignores NaN entries and rejects all-NaN curves; evaluate.at rejects bad px / class id
+    nan_f1_box = SimpleNamespace(
+        px=np.array([0.2, 0.4, 0.6]),
+        f1_curve=np.array([[np.nan, 0.5, 0.8], [np.nan, 0.6, 0.7]]),
+        map50=0.5,
+        map=0.3,
+        ap_class_index=[-1],
+        p_curve=np.array([[0.5, 0.5, 0.5]]),
+        r_curve=np.array([[0.5, 0.5, 0.5]]),
+        ap50=np.array([0.5]),
+    )
+    assert evaluate.select_threshold(nan_f1_box) == pytest.approx(0.6)
+    with pytest.raises(ValueError, match="out of range"):
+        evaluate.at(nan_f1_box, 0.4)
+
+    all_nan_box = SimpleNamespace(px=np.array([0.2, 0.5]), f1_curve=np.array([[np.nan, np.nan]]))
+    with pytest.raises(ValueError, match="no finite values"):
+        evaluate.select_threshold(all_nan_box)
+
+    nan_px_box = SimpleNamespace(
+        px=np.array([0.2, np.nan]),
+        map50=0.5,
+        map=0.3,
+        ap_class_index=[0],
+        p_curve=np.array([[0.5, 0.5]]),
+        r_curve=np.array([[0.5, 0.5]]),
+        ap50=np.array([0.5]),
+    )
+    with pytest.raises(ValueError, match="px must be finite"):
+        evaluate.at(nan_px_box, 0.2)
 
 
 @pytest.mark.parametrize(

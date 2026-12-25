@@ -88,3 +88,36 @@ def test_chip_table_rejects_negative_or_out_of_range_class_id(tmp_path):
     )
     with pytest.raises(ValueError, match="invalid class id"):
         geo_split.chip_table(str(tmp_path))
+
+
+def test_geo_split_empty_dtypes_malformed_stem_and_negative_counts(tmp_path):
+    # Empty directory returns strictly typed numeric columns (never object dtype for lat/lon/counts)
+    empty_df = geo_split.chip_table(str(tmp_path))
+    assert empty_df.empty
+    assert empty_df["lat"].dtype == "float64"
+    assert empty_df["lon"].dtype == "float64"
+    for c in geo_split.CLASSES:
+        assert empty_df[c].dtype == "int64"
+
+    # Malformed stem raises clear ValueError
+    with pytest.raises(ValueError, match="chip stem"):
+        geo_split.parse_chip_stem("not_a_valid_coord_stem")
+    with pytest.raises(ValueError, match="WGS84"):
+        geo_split.parse_chip_stem("95.0_90.25")
+
+    # Negative kiln counts in assign() must raise ValueError
+    bad_counts = pd.DataFrame(
+        [
+            {
+                "orig_split": "train",
+                "stem": "23.25_90.25",
+                "lat": 23.25,
+                "lon": 90.25,
+                "CFCBK": -1,
+                "FCBK": 1,
+                "Zigzag": 0,
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="non-negative"):
+        geo_split.assign(bad_counts)

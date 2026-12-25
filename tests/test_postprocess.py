@@ -3,6 +3,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
+import pytest
 from shapely.geometry import box
 
 import audit_crosscheck
@@ -172,3 +173,30 @@ def test_prepare_dataset_builds_symlinks_and_exact_dropped_count(tmp_path):
     for img in ds.glob("images/*/*.png"):
         assert img.is_symlink()
         assert img.resolve().exists()
+
+
+def test_kiln_list_and_crosscheck_adversarial_edge_cases(tmp_path):
+    adm0_poly = box(89.0, 23.0, 91.0, 25.0)
+    raw = pd.DataFrame([{"lon": 90.25, "lat": 23.75, "score": 0.8, "cls": 2, "edge_px": 20.0}])
+    # NaN or out-of-range thresholds must raise ValueError rather than silently returning 0 detections
+    for bad_thr in (float("nan"), -0.1, 1.1):
+        with pytest.raises(ValueError, match="threshold"):
+            postprocess.kiln_list(raw, adm0_poly, thr=bad_thr)
+
+    # audit_crosscheck must reject invalid audit labels and accept pathlib.Path for detections_path
+    skdb = tmp_path / "skdb"
+    _build_synthetic_skdb(skdb)
+    adm0_shp = tmp_path / "bgd_admin0.shp"
+    gpd.GeoDataFrame({"id": [1]}, geometry=[adm0_poly], crs=4326).to_file(adm0_shp)
+
+    bad_audit = pd.DataFrame([{"item": 1, "type": "Zigzag", "lon": 90.25, "lat": 23.75, "label": "maybe"}])
+    with pytest.raises(ValueError, match="audit labels"):
+        audit_crosscheck.crosscheck(bad_audit, str(adm0_shp), str(skdb))
+
+    good_audit = pd.DataFrame([{"item": 1, "type": "Zigzag", "lon": 90.25, "lat": 23.75, "label": "kiln"}])
+    dets_path = tmp_path / "dets.parquet"
+    good_audit[["type", "lon", "lat"]].to_parquet(dets_path, index=False)
+    g, post_strat, in_fp = audit_crosscheck.crosscheck(good_audit, adm0_shp, skdb, dets_path)
+    assert len(g) == 1
+    assert in_fp == 1
+    assert post_strat is not None

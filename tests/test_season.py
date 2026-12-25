@@ -162,3 +162,105 @@ def test_median_composite_band_harmonises_pb04_offset_and_masks():
     assert med[0, 1] == 250   # median([500, 1]) = (500 + 1) // 2 = 250
     assert med[1, 0] == 2200  # median([2000, 2400]) = 2200
     assert med[1, 1] == 0     # cnt == 0 -> nodata 0
+
+
+def test_dedupe_overpasses_iso_vs_compact_timestamp_and_nan_cloud():
+    def fake_item(item_id, tile, dt, pb, cloud, nodata=0.0):
+        return SimpleNamespace(
+            id=item_id,
+            properties={
+                "s2:mgrs_tile": tile,
+                "datetime": dt,
+                "s2:processing_baseline": pb,
+                "eo:cloud_cover": cloud,
+                "s2:nodata_pixel_percentage": nodata,
+            },
+        )
+
+    # Same overpass: one carries ISO datetime with hyphens/colons, other has datetime=None (falls back to compact id)
+    items = [
+        fake_item(
+            "S2B_MSIL2A_20190315T041549_R090_T46QCJ_20201007T070112",
+            "46QCJ",
+            "2019-03-15T04:15:49Z",
+            "02.12",
+            0.5,
+        ),
+        fake_item(
+            "S2B_MSIL2A_20190315T041549_R090_T46QCJ_20221118T122306",
+            "46QCJ",
+            None,
+            "05.00",
+            0.6,
+        ),
+    ]
+    out = season.dedupe_overpasses(items)
+    assert len(out) == 1
+    assert out[0].properties["s2:processing_baseline"] == "05.00"
+
+    # NaN cloud_cover must sort strictly worse than finite cloud_cover regardless of input order
+    a_nan = fake_item(
+        "S2A_MSIL2A_20250101T040000_R033_T45QXE_A",
+        "45QXE",
+        "2025-01-01T04:00:00Z",
+        "05.11",
+        float("nan"),
+    )
+    b_ok = fake_item("S2A_MSIL2A_20250101T040000_R033_T45QXE_B", "45QXE", "2025-01-01T04:00:00Z", "05.11", 5.0)
+    assert season.dedupe_overpasses([a_nan, b_ok])[0].id == b_ok.id
+    assert season.dedupe_overpasses([b_ok, a_nan])[0].id == b_ok.id
+
+
+def test_median_composite_band_permutation_invariance_and_adversarial_inputs():
+    rng = np.random.default_rng(42)
+    arrays = [
+        np.array([[65534, 1000], [2000, 1200]], dtype=np.uint16),
+        np.array([[66534, 2400], [3000, 1800]], dtype=np.int32),  # PB 05.00 -> 65534, 1400, 2000, 800
+        np.array([[65534, 1800], [2600, 1500]], dtype=np.uint16),
+        np.array([[65534, 9999], [2200, 500]], dtype=np.uint16),
+    ]
+    pbs = ["02.12", "05.00", "02.12", None]
+    mask = np.array(
+        [
+            [[True, True], [True, True]],
+            [[True, True], [True, True]],
+            [[True, True], [False, True]],
+            [[True, False], [True, False]],
+        ]
+    )
+    baseline_med = season.median_composite_band(arrays, pbs, mask.tolist())
+    # Must not overflow uint16 when averaging 65534 + 65534
+    assert baseline_med[0, 0] == 65534
+
+    # Permutation invariance property across shuffled scene orders
+    for _ in range(5):
+        perm = rng.permutation(len(arrays))
+        perm_med = season.median_composite_band([arrays[i] for i in perm], [pbs[i] for i in perm], mask[perm])
+        np.testing.assert_array_equal(perm_med, baseline_med)
+
+    # Shape mismatch and unmasked float NaN must raise ValueError
+    with pytest.raises(ValueError, match="does not match"):
+        season.median_composite_band([arrays[0], np.zeros((3, 3), dtype=np.uint16)], ["02.12", "02.12"], mask[:2])
+    nan_arr = np.array([[np.nan, 100.0], [200.0, 300.0]], dtype=np.float64)
+    with pytest.raises(ValueError, match="non-finite"):
+        season.median_composite_band([nan_arr], ["02.12"], np.ones((1, 2, 2), dtype=bool))
+
+
+def test_dedupe_out_of_range_wgs84_and_radius_zero_invariance():
+    # Out-of-range WGS84 must raise a clear domain ValueError before projection/KDTree
+    with pytest.raises(ValueError, match="valid WGS84"):
+        season.dedupe(pd.DataFrame([{"lon": 200.0, "lat": 23.5, "score": 0.9, "cls": 2}]))
+    with pytest.raises(ValueError, match="valid WGS84"):
+        season.dedupe(pd.DataFrame([{"lon": 90.0, "lat": 95.0, "score": 0.9, "cls": 2}]))
+
+    # radius_m=0 keeps all spatially distinct points and sorts strictly descending by score
+    df = pd.DataFrame(
+        [
+            {"lon": 90.2000, "lat": 23.8000, "score": 0.4, "cls": 2},
+            {"lon": 90.20001, "lat": 23.8000, "score": 0.9, "cls": 1},
+            {"lon": 90.20002, "lat": 23.8000, "score": 0.7, "cls": 2},
+        ]
+    )
+    out = season.dedupe(df, radius_m=0.0)
+    assert len(out) == 3
+    assert list(out["score"]) == [0.9, 0.7, 0.4]

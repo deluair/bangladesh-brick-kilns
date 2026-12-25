@@ -33,14 +33,19 @@ def wilson(k, n):
 
 def summarise(audit, kilns):
     if not audit.empty:
+        if audit["type"].isna().any():
+            raise ValueError("audit table contains missing 'type' values")
         labels = set(audit["label"].dropna().unique())
         if audit["label"].isna().any() or not labels.issubset(VALID_LABELS):
             invalid = sorted(labels - VALID_LABELS)
             raise ValueError(f"audit labels must be in {sorted(VALID_LABELS)}, got invalid={invalid}")
+    if not kilns.empty and kilns["type"].isna().any():
+        raise ValueError("detections table contains missing 'type' values")
     share = kilns["type"].value_counts()
     total_dets = int(share.sum())
     out = {"per_type": {}, "sample_size": len(audit)}
     est, var, var_fpc = 0.0, 0.0, 0.0
+    sum_w, sum_w2_over_n = 0.0, 0.0
     audited_types = set()
     for t, g in audit.groupby("type"):
         audited_types.add(t)
@@ -53,6 +58,9 @@ def summarise(audit, kilns):
         w = det_t / total_dets if total_dets > 0 else 0.0
         est += w * p
         var += w**2 * p * (1 - p) / n
+        if w > 0.0:
+            sum_w += w
+            sum_w2_over_n += (w**2) / n
         if det_t > 0 and n > 1:
             fpc = max(0.0, (det_t - n) / det_t)
             var_fpc += (det_t**2) * fpc * p * (1 - p) / (n - 1)
@@ -69,7 +77,7 @@ def summarise(audit, kilns):
         }
     unaudited = {str(t): int(c) for t, c in share.items() if t not in audited_types}
     out["unaudited_detection_types"] = unaudited
-    if total_dets == 0 or len(audit) == 0:
+    if total_dets == 0 or len(audit) == 0 or sum_w == 0.0:
         out["national_precision"] = None
         out["national_wilson95_kish"] = [None, None]
         out["n_effective"] = 0.0
@@ -79,7 +87,7 @@ def summarise(audit, kilns):
         out["adjusted_count_wilson95_kish"] = [0, 0]
         out["stratified_se_fpc"] = 0.0
         return out
-    n_eff = est * (1 - est) / var if var > 0 else float(len(audit))
+    n_eff = est * (1 - est) / var if var > 0 else (sum_w**2) / sum_w2_over_n
     lo, hi = wilson(est * n_eff, n_eff)
     out["national_precision"] = round(est, 3)
     out["national_wilson95_kish"] = [round(lo, 3), round(hi, 3)]

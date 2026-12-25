@@ -205,3 +205,89 @@ def test_run_diagnostics_reproduces_verified_release_invariants():
     assert diff["delta"] == pytest.approx(1295.74, abs=0.1)
     assert diff["p_value_t"] > 0.2
     assert diff["reject_at_05"] is False
+
+
+def test_two_season_difference_one_full_census_and_tail_precision():
+    # One sampled season (df=49, z=2.0) vs one full-census season (v=0, df=None):
+    # Welch df must remain 49.0 (NOT fall back to None/normal), giving p_t = 0.0511 > 0.05 (reject_at_05 is False)
+    sampled = {"total_exact": 6000.0, "se_fpc": 500.0, "variance_fpc": 250000.0, "satterthwaite_df": 49.0}
+    full_census = {"total_exact": 5000.0, "se_fpc": 0.0, "variance_fpc": 0.0, "satterthwaite_df": None}
+    res = cd.two_season_difference_test(sampled, full_census)
+    assert res["welch_df"] == pytest.approx(49.0)
+    assert res["p_value_normal"] == pytest.approx(0.0455, abs=1e-4)
+    assert res["p_value_t"] == pytest.approx(0.0511, abs=1e-4)
+    assert res["reject_at_05"] is False
+
+    # Extreme z=12 must not raise or underflow to NaN via 1 - cdf
+    extreme = {"total_exact": 12000.0, "se_fpc": 500.0, "variance_fpc": 250000.0, "satterthwaite_df": 49.0}
+    res_ext = cd.two_season_difference_test(extreme, full_census)
+    assert res_ext["z_stat"] == pytest.approx(14.0)
+    assert res_ext["reject_at_05"] is True
+
+    # Negative variance must raise ValueError
+    with pytest.raises(ValueError, match="non-negative"):
+        cd.two_season_difference_test(
+            {"total_exact": 100.0, "se_fpc": 0.0, "variance_fpc": -10.0},
+            full_census,
+        )
+
+
+def test_empty_and_unaudited_schemas_and_adversarial_validation():
+    # Empty / unaudited detections must preserve full variance & spatial schema keys (no KeyError downstream)
+    dets_unaudited = pd.DataFrame(
+        {
+            "type": ["Zigzag"] * 6,
+            "in_skdb_footprint": [True, True, True, False, False, False],
+            "score": [0.7, 0.8, 0.9, 0.4, 0.5, 0.6],
+            "audit_item": pd.array([pd.NA] * 6, dtype="Int64"),
+            "audit_label": [None] * 6,
+            "audit_weight": [np.nan] * 6,
+        }
+    )
+    post_empty = cd.post_stratified_inference(dets_unaudited)
+    assert post_empty["variance_conditional_fpc"] == 0.0
+    assert post_empty["variance_unconditional_cochran"] == 0.0
+    assert post_empty["weight_rounding_delta"] == 0.0
+
+    strat_empty = cd.stratified_fpc_inference(pd.DataFrame(columns=["type", "label"]), dets_unaudited)
+    assert strat_empty["variance_fpc"] == 0.0
+
+    cal_empty = cd.score_calibration(dets_unaudited)
+    assert cal_empty["audited"] == 0
+    assert cal_empty["median_score_inside_footprint"] == pytest.approx(0.8)
+    assert cal_empty["median_score_outside_footprint"] == pytest.approx(0.5)
+
+    # Zero-kiln upazila frame must yield location_quotient is None (0/0 undefined, not 0.0)
+    zero_upazilas = pd.DataFrame(
+        [
+            {
+                "season": "2024-25",
+                "adm1_name": "Dhaka",
+                "adm2_name": "Dhaka",
+                "adm3_name": "Savar",
+                "adm3_pcode": "BD01",
+                "area_sqkm": 280.0,
+                "detections": 0,
+                "kilns_adjusted": 0.0,
+            }
+        ]
+    )
+    sp_zero = cd.spatial_concentration(zero_upazilas, season="2024-25")
+    assert sp_zero["greater_dhaka_7_district_belt"]["location_quotient"] is None
+    sp_empty = cd.spatial_concentration(zero_upazilas, season="2099-00")
+    assert sp_empty["divisions"] == {}
+    assert sp_empty["greater_dhaka_7_district_belt"]["location_quotient"] is None
+
+    # Missing in_skdb_footprint or out-of-range audited score must raise ValueError
+    bad_fp = dets_unaudited.copy()
+    bad_fp["in_skdb_footprint"] = bad_fp["in_skdb_footprint"].astype(object)
+    bad_fp.loc[0, "in_skdb_footprint"] = None
+    with pytest.raises(ValueError, match="in_skdb_footprint"):
+        cd.post_stratified_inference(bad_fp)
+
+    bad_score = dets_unaudited.copy()
+    bad_score.loc[0, "audit_item"] = 1
+    bad_score.loc[0, "audit_label"] = "kiln"
+    bad_score.loc[0, "score"] = 1.5
+    with pytest.raises(ValueError, match="finite values in"):
+        cd.score_calibration(bad_score)

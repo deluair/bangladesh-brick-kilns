@@ -38,6 +38,8 @@ def generate_sheets(
     import rasterio
     from PIL import Image, ImageDraw
 
+    if not (np.isfinite(thr) and 0.0 <= thr <= 1.0):
+        raise ValueError(f"threshold must be finite and in [0, 1], got {thr!r}")
     if n_per <= 0:
         raise ValueError(f"n_per must be positive, got {n_per}")
     if nodet < 0:
@@ -69,6 +71,8 @@ def generate_sheets(
                 )
             t = tiles[rng.integers(len(tiles))]
             with rasterio.open(f"{work}/comp_{season}/{t}.tif") as src:
+                if src.height <= 128 or src.width <= 128:
+                    continue
                 r0, c0 = rng.integers(64, src.height - 64), rng.integers(64, src.width - 64)
                 x, y = src.transform * (c0, r0)
                 epsg = src.crs.to_epsg()

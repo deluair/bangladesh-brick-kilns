@@ -16,7 +16,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from geo_split import PX
+from geo_split import PX, parse_chip_stem
 
 
 def count_labels(root, adm0_path):
@@ -24,7 +24,7 @@ def count_labels(root, adm0_path):
     rows = []
     for split in ["train", "val", "test"]:
         for f in sorted(glob.glob(f"{root}/{split}/dota_labels/*.txt")):
-            lat_c, lon_c = map(float, os.path.basename(f)[:-4].split("_"))
+            lat_c, lon_c = parse_chip_stem(os.path.basename(f)[:-4])
             with open(f) as fh:
                 for ln in fh:
                     p = ln.split()
@@ -32,6 +32,8 @@ def count_labels(root, adm0_path):
                         continue
                     xs = np.array(p[0:8:2], float)
                     ys = np.array(p[1:8:2], float)
+                    if not (np.isfinite(xs).all() and np.isfinite(ys).all()):
+                        raise ValueError(f"non-finite DOTA polygon coordinates in {f}")
                     rows.append((split, p[8], lon_c + (xs.mean() - 64) * PX, lat_c - (ys.mean() - 64) * PX))
     if not rows:
         return {
